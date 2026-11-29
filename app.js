@@ -1,448 +1,1041 @@
-/* KakiBudget: a static spending tracker app with no server and no database.
- * Data lives in this browser's localStorage; Back up / Import move it as a JSON file.
- * Optionally it syncs with a Google Sheet through the Apps Script in google-apps-script/Code.gs.
- * An entry's date may be "YYYY-MM-DD", "YYYY-MM" (month only) or "YYYY" (year only).
+/*
+ * KakiBudget / A little clarity.
+ * A dependency-free, mobile-first redesign. Existing v1 records and sync keys are preserved.
+ * Sample data lives only in memory. Budgets are local settings, never sent to the Sheet.
  */
 (() => {
   'use strict';
 
   const STORAGE_KEY = 'house-spending-tracker.v1';
-  const SYNC_KEY = 'house-spending-tracker.sync';   // { url, key } of the Google Sheet web app
-  const QUEUE_KEY = 'house-spending-tracker.queue'; // changes not yet sent to the sheet
-  const DEFAULT_CATEGORIES = ['Electricity', 'Water', 'Internet (Unifi)', 'Astro', 'Coway', 'Phone (Hotlink)',
-    'Grocery', 'Food ordering', '家用', 'Supplements', 'Medical', 'Transport', 'Other'];
+  const SYNC_KEY = 'house-spending-tracker.sync';
+  const QUEUE_KEY = 'house-spending-tracker.queue';
+  const PREFS_KEY = 'kakibudget.preferences.v2';
+  const DEFAULT_CATEGORIES = ['Electricity', 'Water', 'Internet (Unifi)', 'Astro', 'Coway', 'Phone (Hotlink)', 'Grocery', 'Food ordering', '\u5bb6\u7528', 'Supplements', 'Medical', 'Transport', 'Other'];
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-  const $ = (id) => document.getElementById(id);
-  const money = new Intl.NumberFormat('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const rm = (n) => 'RM ' + money.format(n);
-  const round2 = (n) => Math.round(n * 100) / 100;
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
-
-  // ---------- state ----------
-  let data = load();
-  const now = new Date();
-  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  let selected = todayKey; // "YYYY-MM"
-
-  function load() {
-    try {
-      const raw = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (raw && Array.isArray(raw.entries)) return normalise(raw);
-    } catch (e) { /* fall through to empty */ }
-    return { entries: [], funds: [] };
+  const $ = id => document.getElementById(id);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = new Intl.NumberFormat('en-MY', {minimumFractionDigits:2, maximumFractionDigits:2});
+  const rm = value => 'RM ' + fmt.format(value);
+  const round = n => Math.round((n + Number.EPSILON) * 100) / 100;
+  const sum = list => round(list.reduce((total, row) => total + row.amount, 0));
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
+  const pad = n => String(n).padStart(2, '0');
+  const currentDate = new Date();
+  const currentMonth = `${currentDate.getFullYear()}-${pad(currentDate.getMonth() + 1)}`;
+  const today = `${currentMonth}-${pad(currentDate.getDate())}`;
+  const yesterdayDate = new Date(currentDate); yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterday = `${yesterdayDate.getFullYear()}-${pad(yesterdayDate.getMonth() + 1)}-${pad(yesterdayDate.getDate())}`;
+  const monthOf = row => row.date.length >= 7 ? row.date.slice(0, 7) : null;
+  const yearOf = row => row.date.slice(0, 4);
+  const sortNewest = (a,b) => b.date.localeCompare(a.date) || b.amount-a.amount || a.id.localeCompare(b.id);
+  const monthName = (key, long = false) => `${long ? ['January','February','March','April','May','June','July','August','September','October','November','December'][Number(key.slice(5,7))-1] : MONTHS[Number(key.slice(5,7))-1]} ${key.slice(0,4)}`;
+  const shiftMonth = (key, delta) => { const n = Math.max(12, Math.min(119999, Number(key.slice(0,4))*12 + Number(key.slice(5,7))-1 + delta)); return `${String(Math.floor(n/12)).padStart(4,'0')}-${pad(n%12+1)}`; };
+  function daysInMonth(key) { const date = new Date(0); date.setFullYear(Number(key.slice(0,4)),Number(key.slice(5,7)),0); return date.getDate(); }
+  function validDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(value)) return false;
+    const [y,m,d] = value.split('-').map(Number);
+    return y >= 1 && y <= 9999 && (m === undefined || (m >= 1 && m <= 12)) && (d === undefined || (d >= 1 && d <= daysInMonth(value.slice(0,7))));
   }
-  function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
+  function dateLabel(value, year = false) {
+    if (value.length === 4) return value + ' \u00b7 year only';
+    if (value.length === 7) return monthName(value) + ' \u00b7 month only';
+    return `${Number(value.slice(8,10))} ${MONTHS[Number(value.slice(5,7))-1]}${year ? ' ' + value.slice(0,4) : ''}`;
+  }
+  const relativeDate = value => value === today ? 'Today' : value === yesterday ? 'Yesterday' : dateLabel(value, value.slice(0,4) !== currentMonth.slice(0,4));
+  const defaultDate = () => selected === currentMonth ? today : selected + '-01';
 
-  // lenient = skip bad rows instead of failing (used for rows typed straight into the Google Sheet).
-  function normalise(raw, lenient) {
-    const list = Array.isArray(raw) ? raw : raw.entries;
-    if (!Array.isArray(list)) throw new Error('No "entries" list found in the file.');
-    const skipped = [];
-    const entries = list.map((e) => {
-      const date = String(e.date ?? '').trim();
-      const amount = Number(e.amount);
-      const bad = !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(date) ? `date "${date}"` : !Number.isFinite(amount) ? `amount "${e.amount}"` : '';
-      if (bad) {
-        if (lenient) { skipped.push(`${e.description || e.category || 'row'}: bad ${bad}`); return null; }
-        throw new Error(`Bad ${bad} in file.`);
-      }
-      return {
-        id: e.id || newId(), date, amount: round2(amount),
-        category: String(e.category || 'Other').trim(),
-        description: String(e.description || '').trim(),
-        note: String(e.note || '').trim(),
-      };
+  // Small, inline SVG icons. No font, icon library, tracking or third-party requests.
+  const PATHS = {
+    brand:'<path fill="currentColor" stroke="none" d="M11 2v9H2a9 9 0 0 1 9-9Zm2 0a9 9 0 0 1 9 9h-9v-9Zm9 11a9 9 0 0 1-9 9v-9h9Zm-11 9a9 9 0 0 1-9-9h9v9Z"/>',
+    home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z"/>',
+    house:'<path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/>',
+    activity:'<rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+    wallet:'<path d="M20 8V6a2 2 0 0 0-2-2H6a3 3 0 0 0 0 6h15v10H6a3 3 0 0 1-3-3V7"/><path d="M21 12h-5v5h5"/><path d="M17.5 14.5h.01"/>',
+    chart:'<path d="M4 3v17h17M8 15v-4m5 4V6m5 9V9"/>',
+    settings:'<path d="m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3h6l1-3 3-1-1-3 2-2-2-2 1-3-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/>',
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    chevronDown:'<path d="m6 9 6 6 6-6"/>',
+    chevronRight:'<path d="m9 5 7 7-7 7"/>',
+    chevronLeft:'<path d="m15 5-7 7 7 7"/>',
+    arrowRight:'<path d="M4 12h16m-6-6 6 6-6 6"/>',
+    arrowUpRight:'<path d="M6 18 18 6M6 6h12v12"/>',
+    arrowDown:'<path d="M12 4v16m-6-6 6 6 6-6"/>',
+    arrowUp:'<path d="M12 20V4m-6 6 6-6 6 6"/>',
+    calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18m-13 5h2m4 0h2"/>',
+    sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    receipt:'<path d="M6 3 9 5l3-2 3 2 3-2v18l-3-2-3 2-3-2-3 2Z"/><path d="M9 9h6m-6 4h6m-6 4h3"/>',
+    sparkle:'<path d="M12 2c0 7-3 10-10 10 7 0 10 3 10 10 0-7 3-10 10-10-7 0-10-3-10-10Z"/>',
+    sprout:'<path d="M12 21V11M12 16C3 16 3 10 3 7c7 0 9 4 9 9Zm0-5c0-6 3-8 9-8 0 6-3 8-9 8Z"/>',
+    leaf:'<path d="M20 3C8 3 3 7 3 13a7 7 0 0 0 7 7c6 0 10-5 10-17Z"/><path d="m4 20 11-11"/>',
+    bag:'<path d="M5 7h14l2 14H3Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/>',
+    utensils:'<path d="M5 3v7a3 3 0 0 0 6 0V3M8 3v18M19 21V3c-4 3-4 9 0 10"/>',
+    car:'<path d="m4 9 2-5h12l2 5M3 9h18v9H3ZM5 18v3m14-3v3M6 13h2m8 0h2"/>',
+    bolt:'<path d="m13 2-9 12h7l-1 8 10-13h-8Z"/>',
+    water:'<path d="M12 2C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-13Z"/><path d="M9 15a3 3 0 0 0 3 3"/>',
+    wifi:'<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="20" r=".8"/>',
+    phone:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/>',
+    tv:'<rect x="3" y="7" width="18" height="14" rx="3"/><path d="m8 2 4 5 4-5"/>',
+    medical:'<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6Z"/>',
+    squares:'<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
+    search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    filter:'<path d="M4 7h16M7 12h10m-7 5h4"/>',
+    file:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8m-8 4h6"/>',
+    download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+    upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5"/>',
+    shield:'<path d="m12 2 9 4v6c0 6-9 10-9 10S3 18 3 12V6Z"/><path d="m8 12 3 3 5-6"/>',
+    check:'<path d="m5 12 4 4L19 6"/>',
+    x:'<path d="m6 6 12 12M6 18 18 6"/>',
+    trash:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
+    edit:'<path d="m16 3 5 5-12 12-6 1 1-6ZM13 6l5 5"/>',
+    cloud:'<path d="M7 19h11a5 5 0 0 0 .7-10A7 7 0 0 0 5 8a5.5 5.5 0 0 0 2 11Z"/>',
+    target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+    eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff:'<path d="m3 3 18 18M10.5 5.1c.5-.1 1-.1 1.5-.1 6.5 0 10 7 10 7a19 19 0 0 1-4 4M6 6.5A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5-1.1M10 10a3 3 0 0 0 4 4"/>',
+    refresh:'<path d="M20 7V2m0 5h-5M4 17v5m0-5h5M5 8a8 8 0 0 1 13-3l2 2M4 17l2 2a8 8 0 0 0 13-3"/>'
+  };
+  const icon = (name, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] || PATHS.squares}</svg>`;
+  function hydrateIcons(root = document) { $$('[data-icon]',root).forEach(el => { if (el.dataset.renderedIcon !== el.dataset.icon) { el.innerHTML=icon(el.dataset.icon); el.dataset.renderedIcon=el.dataset.icon; } }); }
+  const PALETTE = [
+    {icon:'bag',color:'#77966b',bg:'#edf2e2',bar:'#75966b'},
+    {icon:'house',color:'#ab9168',bg:'#f4ecdf',bar:'#ccb994'},
+    {icon:'utensils',color:'#c58d63',bg:'#fbefe2',bar:'#e3bd98'},
+    {icon:'bolt',color:'#ab9d59',bg:'#f4f0db',bar:'#c8c48c'},
+    {icon:'car',color:'#76968e',bg:'#eaf1ed',bar:'#9dbbb0'},
+    {icon:'wifi',color:'#8b8eae',bg:'#eeedf5',bar:'#b5b5ce'},
+    {icon:'medical',color:'#ad8390',bg:'#f5eaef',bar:'#ceabb4'},
+    {icon:'water',color:'#7a9cab',bg:'#eaf2f4',bar:'#a5c4d0'},
+    {icon:'leaf',color:'#8e9b6b',bg:'#f0f3e4',bar:'#b1bd8e'},
+    {icon:'phone',color:'#8c97a4',bg:'#edf1f5',bar:'#bac5d0'},
+    {icon:'tv',color:'#a18caa',bg:'#f1ecf4',bar:'#c4b2cc'},
+    {icon:'squares',color:'#9a9c8a',bg:'#f1f2eb',bar:'#c5c9b9'}
+  ];
+  function categoryStyle(name) {
+    const key=name.toLowerCase();
+    if (/grocer|pasar|market/.test(key)) return PALETTE[0];
+    if (/house|rent|home|\u5bb6\u7528/.test(key)) return PALETTE[1];
+    if (/food|dining|coffee|restaurant/.test(key)) return PALETTE[2];
+    if (/electric/.test(key)) return PALETTE[3];
+    if (/transport|petrol|car|fuel/.test(key)) return PALETTE[4];
+    if (/internet|unifi|wifi/.test(key)) return PALETTE[5];
+    if (/medical|health|clinic/.test(key)) return PALETTE[6];
+    if (/water|coway/.test(key)) return PALETTE[7];
+    if (/supplement/.test(key)) return PALETTE[8];
+    if (/phone|hotlink/.test(key)) return PALETTE[9];
+    if (/astro|subscription|tv/.test(key)) return PALETTE[10];
+    return PALETTE[11];
+  }
+  const displayCategory = name => name === 'Grocery' ? 'Groceries' : name === 'Food ordering' ? 'Food & dining' : name === '\u5bb6\u7528' ? 'Household \u00b7 \u5bb6\u7528' : name;
+  const categoryCSS = c => `--cat-bg:${c.bg};--cat-color:${c.color}`;
+
+  let storageIssue = '';
+  function readStorage(key, fallback) { try { const raw=localStorage.getItem(key); return raw === null ? fallback : JSON.parse(raw); } catch (err) { storageIssue='Some saved settings could not be read. Your existing files have not been changed.'; return fallback; } }
+  function normalise(raw, lenient = false) {
+    const entriesRaw=Array.isArray(raw) ? raw : raw?.entries;
+    if (!Array.isArray(entriesRaw)) throw new Error('No valid "entries" list was found in the backup.');
+    const skipped=[]; const seen=new Set();
+    const entries=entriesRaw.map((entry,index) => {
+      if (!entry || typeof entry !== 'object') { if (lenient) { skipped.push(`Row ${index+1}: not an expense`); return null; } throw new Error(`Expense ${index+1} is not a valid record.`); }
+      const date=String(entry.date ?? '').trim();
+      const amount=Number(entry.amount);
+      let error=!validDate(date) ? `invalid date "${date}"` : entry.amount === null || entry.amount === '' || !Number.isFinite(amount) || Math.abs(amount)>999999999.99 ? 'invalid amount' : '';
+      if (error) { if (lenient) { skipped.push(`Row ${index+1}: ${error}`); return null; } throw new Error(`Expense ${index+1}: ${error}.`); }
+      let id=String(entry.id || uid()); if (seen.has(id)) id=uid(); seen.add(id);
+      return {id,date,amount:round(amount),category:String(entry.category || 'Other').trim() || 'Other',description:String(entry.description || '').trim(),note:String(entry.note || '').trim()};
     }).filter(Boolean);
-    const funds = (Array.isArray(raw.funds) ? raw.funds : []).map((f) => ({
-      id: f.id || newId(), description: String(f.description || 'Funds'), amount: round2(Number(f.amount) || 0),
-    }));
-    if (lenient) normalise.skipped = skipped;
-    return { entries, funds };
+    const fundIds=new Set();
+    const funds=(Array.isArray(raw?.funds) ? raw.funds : []).map((fund,index) => {
+      if (!fund || !Number.isFinite(Number(fund.amount)) || fund.amount === '' || fund.amount === null || Math.abs(Number(fund.amount))>999999999.99) {
+        if (lenient) { skipped.push(`Fund ${index+1}: invalid amount`); return null; }
+        throw new Error(`Fund ${index+1} has an invalid amount.`);
+      }
+      let id=String(fund.id || uid()); if (fundIds.has(id)) id=uid(); fundIds.add(id);
+      return {id,description:String(fund.description || 'Funds').trim(),amount:round(Number(fund.amount))};
+    }).filter(Boolean);
+    return {entries,funds,skipped};
   }
-
-  // ---------- Google Sheet sync ----------
-  // Every change is applied locally first, then queued and sent to the sheet.
-  // The sheet answers each request with its full data, which then replaces the local copy,
-  // so edits made directly in the sheet show up here too.
-  let sync = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null');
-  let queue = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
-  let syncing = false;
-  let syncState = { text: '', kind: '' };
-  const saveQueue = () => localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-
-  async function api(body, conf = sync) {
-    const res = await fetch(conf.url, {
-      method: 'POST',
-      // text/plain keeps this a "simple" request, so the browser sends no CORS preflight (Apps Script can't answer one).
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...body, key: conf.key }),
-    });
-    let out;
-    try { out = await res.json(); } catch (e) { throw new Error('The link did not answer like the tracker script. Check the web app link and that access is set to "Anyone".'); }
-    if (!out.ok) throw Object.assign(new Error(out.error || 'Sync failed'), { fatal: true });
+  function cleanData(raw) { const {entries,funds}=normalise(raw); return {entries,funds}; }
+  function cleanPrefs(raw) {
+    // Keep fields this version does not know about, so newer settings are never dropped.
+    const out={...(raw && typeof raw==='object' && !Array.isArray(raw) ? raw : {}),started:raw?.started===true,defaultBudget:null,budgets:{},hideAmounts:raw?.hideAmounts===true,reduceMotion:raw?.reduceMotion===true};
+    const good=n => typeof n==='number' && Number.isFinite(n) && n>0 && n<=999999999.99;
+    if (good(raw?.defaultBudget)) out.defaultBudget=round(raw.defaultBudget);
+    if (raw?.budgets && typeof raw.budgets==='object') Object.entries(raw.budgets).forEach(([key,value]) => { if (key.length===7 && validDate(key) && (good(value)||value===null)) out.budgets[key]=value===null ? null : round(value); });
     return out;
   }
+  const rawStored=readStorage(STORAGE_KEY,null);
+  let realData={entries:[],funds:[]};
+  if (rawStored) { try { realData=cleanData(rawStored); } catch (err) { storageIssue='Saved data needs attention: '+err.message+' Import a valid backup before making changes.'; } }
+  let prefs=cleanPrefs(readStorage(PREFS_KEY,{}));
+  let sync=readStorage(SYNC_KEY,null);
+  if (!sync || typeof sync.url!=='string' || typeof sync.key!=='string') sync=null;
+  let queue=readStorage(QUEUE_KEY,[]); if (!Array.isArray(queue)) queue=[];
+  let demoData=makeDemo();
+  let demoPrefs={defaultBudget:5000,budgets:{}};
+  // A saved Sheet connection means this is a real tracker, even before its first download.
+  let isDemo=!rawStored && !prefs.started && !sync && !queue.length;
+  let selected=currentMonth;
+  let view=['home','activity','plan','more','insights'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home';
+  let chartMode='daily';
+  let chartSelected=null;
+  let activityScope='month';
+  let activityLimit=40;
+  let entryType='expense';
+  let syncing=false;
+  let syncText=sync ? 'Connection ready' : 'Saved on this device';
+  let syncKind=sync ? 'idle' : 'local';
+  let syncDetail='';
+  let pendingConnection=null;
+  let connectionAttempt=0;
+  let confirmResolver=null;
+  let toastTimer=null;
+  let undoAction=null;
+  let focusSearchOnRoute=false;
+  const getData=() => isDemo ? demoData : realData;
+  const getPrefs=() => isDemo ? demoPrefs : prefs;
+  const getBudget=() => Object.hasOwn(getPrefs().budgets,selected) ? getPrefs().budgets[selected] : getPrefs().defaultBudget;
+  const monthEntries=() => getData().entries.filter(row => monthOf(row)===selected).sort(sortNewest);
 
-  function queueOp(op) {
-    if (!sync) return;
-    if (op.action === 'replace') queue = []; // a full replace supersedes anything still waiting
-    queue.push(op); saveQueue(); flush();
+  function makeDemo() {
+    const source=[
+      ['Village Grocer','Grocery',156.40,0,'The usual favourites.'],
+      ['Nasi lemak & kopi','Food ordering',12.50,0,'A good start to the day.'],
+      ['Grab ride home','Transport',18,1,''],
+      ['Coffee with a friend','Food ordering',24,1,'Worth every sip.'],
+      ['The weekly grocery run','Grocery',268.50,2,''],
+      ['Unifi home internet','Internet (Unifi)',129,4,''],
+      ['TNB electricity','Electricity',189,5,''],
+      ['Jaya Grocer','Grocery',188.60,6,''],
+      ['Family dinner','Food ordering',86,6,'Sunday catch-ups.'],
+      ['Petrol top-up','Transport',80,8,''],
+      ['Coway water filter','Coway',79,8,''],
+      ['Household contribution','\u5bb6\u7528',450,10,''],
+      ['Lunch delivery','Food ordering',38,10,''],
+      ['Weekend essentials','Grocery',128.40,11,''],
+      ['Phone top-up','Phone (Hotlink)',60,12,''],
+      ['Health supplements','Supplements',120,13,''],
+      ['Water bill','Water',38.60,13,''],
+      ['A visit to the clinic','Medical',135,14,''],
+      ['Astro subscription','Astro',39.90,16,''],
+      ['Grab to town','Transport',25,18,''],
+      ['Pasar pagi','Grocery',132.50,20,'Fresh fruit and vegetables.'],
+      ['Dinner delivered','Food ordering',52,21,''],
+      ['A few things for home','Other',165,22,''],
+      ['Pantry restock','Grocery',231.50,24,'']
+    ];
+    const entries=[];
+    const targets=[2471.20,2680.50,2399,3054.10,2715.75,2840.30,3018.20,2634.80,3192.50,2980.40,3471.83,2846.90];
+    for (let index=0;index<12;index++) {
+      const key=shiftMonth(currentMonth,index-11);
+      let total=0;
+      const lastDay=index===11 ? currentDate.getDate() : Math.min(currentDate.getDate(),daysInMonth(key));
+      source.forEach((r,i) => {
+        const amount=i===source.length-1 ? round(targets[index]-total) : round(r[2]*targets[index]/2846.90);
+        total=round(total+amount);
+        entries.push({id:`sample-${key}-${i}`,date:`${key}-${pad(Math.max(1,lastDay-r[3]))}`,amount,category:r[1],description:r[0],note:r[4]});
+      });
+    }
+    return {entries,funds:[{id:'sample-fund-1',description:'Household contributions',amount:6000},{id:'sample-fund-2',description:'Sold an old bookshelf',amount:180}]};
   }
 
-  function applyRemote(out) {
-    data = normalise(out, true); save();
-    const skipped = normalise.skipped || [];
-    setSync(skipped.length ? `Synced · ${skipped.length} sheet row(s) skipped` : `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-      skipped.length ? 'warn' : 'ok', skipped.join('\n'));
+  /* Motion is a presentation layer only: storage and sync never wait for it. */
+  const motion = (() => {
+    const preference = matchMedia('(prefers-reduced-motion: reduce)');
+    const active = new Set();
+    const channels = new WeakMap();
+    const closing = new WeakMap();
+    const counters = new Map();
+    const values = new Map();
+    let refreshFrame = 0;
+    let lastRoot = null;
+    let lastContext = '';
+    let chartContext = '';
+    let barHeights = new Map();
+    let listIds = new Set();
+    let lastPlan = null;
+    let lastRing = null;
+    let recentRecord = null;
+    const enabled = () => !preference.matches && !prefs.reduceMotion && typeof Element.prototype.animate === 'function';
+    const visible = el => !!el && el.isConnected && !el.closest('[hidden]') && el.getClientRects().length > 0;
+    const ease = 'cubic-bezier(.2,.75,.25,1)';
+
+    // Replace only the animation for this purpose, not unrelated effects on the same element.
+    function play(el, frames, options = {}, channel = 'feedback') {
+      if (!enabled() || !visible(el)) return null;
+      let slots = channels.get(el);
+      if (!slots) { slots = new Map(); channels.set(el, slots); }
+      slots.get(channel)?.cancel();
+      const animation = el.animate(frames, {duration: 320, easing: ease, fill: 'both', ...options});
+      slots.set(channel, animation); active.add(animation);
+      const release = () => {
+        active.delete(animation);
+        if (slots.get(channel) === animation) slots.delete(channel);
+      };
+      animation.finished.then(() => { release(); animation.cancel(); }, release);
+      return animation;
+    }
+    function finishWith(animation, callback) {
+      if (!animation) { callback(); return Promise.resolve(); }
+      return animation.finished.then(callback, callback);
+    }
+    function stopNumbers() {
+      [...counters.values()].forEach(cancel => cancel());
+      counters.clear();
+    }
+    function syncPreference() {
+      document.documentElement.classList.toggle('motion-off', !enabled());
+      if (!enabled()) {
+        [...active].forEach(animation => animation.cancel());
+        stopNumbers();
+        $$('.tap-ripple-host, .save-spark').forEach(el => el.remove());
+      }
+    }
+    function formatAmount(value, hero) {
+      if (!hero) return esc(rm(value));
+      const [whole, cents] = fmt.format(value).split('.');
+      return `${esc(whole)}<span class="cents">.${esc(cents)}</span>`;
+    }
+    function amount(id, value, hero = false) {
+      const el = $(id);
+      counters.get(el)?.();
+      el.dataset.motionAmount = String(value);
+      el.dataset.motionFormat = hero ? 'hero' : 'currency';
+      el.innerHTML = `<span class="motion-value">${formatAmount(value, hero)}</span>`;
+    }
+    function countTo(el, from, to) {
+      if (!enabled() || prefs.hideAmounts || from === to || !visible(el)) return;
+      counters.get(el)?.();
+      const final = el.querySelector('.motion-value');
+      if (!final) return;
+      const hero = el.dataset.motionFormat === 'hero';
+      const overlay = document.createElement('span');
+      overlay.className = 'motion-number'; overlay.setAttribute('aria-hidden', 'true');
+      el.classList.add('motion-number-host');
+      // The exact final value remains in the accessibility tree. Only the visual copy counts.
+      final.style.opacity = '0'; el.append(overlay);
+      let frame = 0;
+      const start = performance.now();
+      const cancel = () => {
+        cancelAnimationFrame(frame); overlay.remove(); final.style.opacity = '';
+        if (counters.get(el) === cancel) counters.delete(el);
+      };
+      counters.set(el, cancel);
+      function tick(now) {
+        if (!visible(el) || !enabled() || prefs.hideAmounts || !overlay.isConnected) { cancel(); return; }
+        const t = Math.min(1, (now - start) / 460);
+        overlay.innerHTML = formatAmount(from + (to - from) * (1 - Math.pow(1 - t, 3)), hero);
+        if (t < 1) frame = requestAnimationFrame(tick); else cancel();
+      }
+      tick(start);
+    }
+    function ripple(target, x, y) {
+      if (!enabled() || !visible(target) || target.disabled || target.closest('.is-closing')) return;
+      target.querySelector('.tap-ripple-host')?.remove();
+      if (getComputedStyle(target).position === 'static') target.classList.add('motion-relative');
+      const rect = target.getBoundingClientRect();
+      const host = document.createElement('span');
+      host.className = 'tap-ripple-host'; host.setAttribute('aria-hidden', 'true');
+      const dot = document.createElement('span'); dot.className = 'tap-ripple';
+      const size = Math.hypot(rect.width, rect.height) * 2;
+      Object.assign(dot.style, {width: `${size}px`, height: `${size}px`, left: `${x ?? rect.width / 2}px`, top: `${y ?? rect.height / 2}px`});
+      host.append(dot); target.append(host);
+      const animation = play(dot, [{transform: 'translate(-50%, -50%) scale(0)', opacity: .17}, {transform: 'translate(-50%, -50%) scale(1)', opacity: 0}], {duration: 470, easing: 'ease-out'});
+      finishWith(animation, () => host.remove());
+    }
+    function pop(el) {
+      return play(el, [{scale: '.88'}, {scale: '1.12', offset: .55}, {scale: '1'}], {duration: 300});
+    }
+    function segments(root = document) {
+      $$('.segmented', root).filter(visible).forEach(group => {
+        const selectedButton = group.querySelector('button.active');
+        if (!selectedButton) return;
+        const hadIndicator = group.classList.contains('motion-segmented');
+        group.classList.add('motion-segmented');
+        const previous = Number.parseFloat(group.style.getPropertyValue('--segment-x'));
+        const previousWidth = Number.parseFloat(group.style.getPropertyValue('--segment-width'));
+        const next = selectedButton.offsetLeft;
+        group.style.setProperty('--segment-x', `${next}px`);
+        group.style.setProperty('--segment-width', `${selectedButton.offsetWidth}px`);
+        group.classList.add('motion-segmented');
+        if (hadIndicator && previous !== next && enabled()) {
+          // A real element keeps the sliding selection compatible with WAAPI implementations.
+          const indicator = group.querySelector('.segment-indicator');
+          if (indicator) play(indicator, [
+            {translate: `${previous}px 0`, width: `${previousWidth}px`},
+            {translate: `${next}px 0`, width: `${selectedButton.offsetWidth}px`}
+          ], {duration: 260}, 'selection');
+        }
+        if (!group.querySelector('.segment-indicator')) {
+          const indicator = document.createElement('span');
+          indicator.className = 'segment-indicator'; indicator.setAttribute('aria-hidden', 'true');
+          group.prepend(indicator);
+        }
+      });
+    }
+    function reveal(root) {
+      const cards = $$('.spending-card, .stat-card, .panel, .profile-card, .insight-stat, .activity-toolbar', root);
+      cards.slice(0, 10).forEach((el, index) => play(el,
+        [{opacity: 0, translate: '0 15px'}, {opacity: 1, translate: '0 0'}],
+        {duration: 420, delay: Math.min(index * 38, 190)}, 'entrance'));
+      play(document.querySelector('.page-heading'), [{opacity: .35, translate: '0 5px'}, {opacity: 1, translate: '0 0'}], {duration: 300}, 'entrance');
+      $$('[data-view][aria-current="page"] [data-icon]').forEach(pop);
+    }
+    function graphs(root, entering, context) {
+      if (root.id === 'homeView') {
+        const key = `${context}|${chartMode}`;
+        const reset = entering || chartContext !== key;
+        const nextHeights = new Map();
+        $$('.chart-column', root).forEach((col, i) => {
+          const bar = col.querySelector('.chart-bar');
+          const height = parseFloat(bar.style.height) || 0;
+          const before = reset ? 0 : (barHeights.get(col.dataset.chartKey) ?? 0);
+          nextHeights.set(col.dataset.chartKey, height);
+          if (height > 0 && before !== height) play(bar, [
+            {transform: `scaleY(${before / height})`}, {transform: 'scaleY(1)'}
+          ], {duration: 540, delay: reset ? Math.min(i * 9, 145) : 0}, 'chart');
+        });
+        barHeights = nextHeights; chartContext = key;
+        const fill = root.querySelector('.progress-fill');
+        const percent = fill ? parseFloat(fill.style.width) : 0;
+        const before = !entering && lastPlan?.context === context ? lastPlan.percent : 0;
+        if (fill && percent > 0 && percent !== before) play(fill,
+          [{transform: `scaleX(${before / percent})`}, {transform: 'scaleX(1)'}], {duration: 600}, 'progress');
+        lastPlan = {context, percent};
+      }
+      if (root.id === 'planView') {
+        const ring = root.querySelector('.budget-ring');
+        if (ring) {
+          const percent = parseFloat(ring.style.getPropertyValue('--progress')) || 0;
+          const before = !entering && lastRing?.context === context ? lastRing.percent : 0;
+          if (before !== percent) play(ring,
+            [{'--progress': `${before}%`}, {'--progress': `${percent}%`}], {duration: 700}, 'progress');
+          lastRing = {context, percent};
+        }
+      }
+      if (entering || context !== lastContext) {
+        $$('.mini-track > span, .category-spectrum', root).forEach((el, i) => play(el,
+          [{transform: 'scaleX(0)'}, {transform: 'scaleX(1)'}], {duration: 550, delay: Math.min(i * 30, 120)}, 'progress'));
+      }
+    }
+    function highlightRecord() {
+      if (!recentRecord || performance.now() > recentRecord.until) return;
+      const root = document.querySelector('.view:not([hidden])');
+      $$('[data-edit]', root).filter(el => el.dataset.edit === recentRecord.id).forEach(el => {
+        if (recentRecord.seen.has(el)) return;
+        recentRecord.seen.add(el);
+        play(el, [{backgroundColor: '#e5efd8'}, {backgroundColor: '#e5efd8', offset: .32}, {backgroundColor: 'transparent'}], {duration: 1900}, 'record-highlight');
+        play(el.querySelector('.transaction-icon'), [{scale: '.85'}, {scale: '1.12', offset: .5}, {scale: '1'}], {duration: 400}, 'record-icon');
+      });
+    }
+    function refresh() {
+      cancelAnimationFrame(refreshFrame);
+      refreshFrame = requestAnimationFrame(() => {
+        const root = document.querySelector('.view:not([hidden])');
+        if (!root) return;
+        const context = `${isDemo}|${selected}`;
+        const entering = root !== lastRoot;
+        if (entering) reveal(root);
+        $$('[data-motion-amount]', root).forEach(el => {
+          const to = Number(el.dataset.motionAmount);
+          const previous = values.get(el.id);
+          const from = previous?.context === context ? previous.value : 0;
+          if (entering || !previous || to !== previous.value || previous.context !== context) countTo(el, entering ? 0 : from, to);
+          values.set(el.id, {value: to, context});
+        });
+        graphs(root, entering, context); segments();
+        const rows = $$('[data-edit]', root);
+        const newRows = rows.filter(el => entering || !listIds.has(el.dataset.edit));
+        if (document.activeElement !== $('search')) newRows.slice(0, 8).forEach((el, i) => play(el,
+          [{opacity: 0, translate: '0 8px'}, {opacity: 1, translate: '0 0'}],
+          {duration: 340, delay: Math.min(i * 25, 120)}, 'row-entrance'));
+        listIds = new Set(rows.map(el => el.dataset.edit));
+        lastRoot = root; lastContext = context; highlightRecord();
+      });
+    }
+    function open(dialog) {
+      play(dialog, [{opacity: 0, translate: '0 32px', scale: '.985'}, {opacity: 1, translate: '0 0', scale: '1'}], {duration: 350}, 'sheet');
+      const fields = $$('.entry-type, .amount-field, .quick-categories, .field, .sheet-footer', dialog);
+      fields.slice(0, 6).forEach((el, i) => play(el,
+        [{opacity: .15, translate: '0 8px'}, {opacity: 1, translate: '0 0'}], {duration: 270, delay: 40 + i * 24}, 'form-entrance'));
+      segments(dialog);
+    }
+    function close(dialog) {
+      if (closing.has(dialog)) return closing.get(dialog);
+      if (!dialog.open) return Promise.resolve();
+      dialog.classList.add('is-closing');
+      const animation = play(dialog, [{opacity: 1, translate: '0 0'}, {opacity: 0, translate: '0 22px'}], {duration: 180, easing: 'ease-in'}, 'sheet');
+      const promise = finishWith(animation, () => {
+        if (dialog.open) dialog.close();
+        dialog.classList.remove('is-closing');
+        closing.delete(dialog);
+      });
+      if (animation) closing.set(dialog, promise);
+      return promise;
+    }
+    function toast(success = false) {
+      const el = $('toast');
+      el.classList.toggle('toast-success', success);
+      play(el, [{opacity: 0, translate: '0 12px', scale: '.97'}, {opacity: 1, translate: '0 0', scale: '1'}], {duration: 340}, 'toast');
+      if (!success || !enabled()) return;
+      const badge = el.querySelector('.toast-icon'); pop(badge);
+      const check = badge.querySelector('path');
+      if (check) {
+        check.setAttribute('pathLength', '1');
+        play(check, [{strokeDasharray: '1', strokeDashoffset: '1'}, {strokeDasharray: '1', strokeDashoffset: '0'}], {duration: 350, delay: 70}, 'check');
+      }
+      // A small, local burst celebrates recording, not the amount spent.
+      for (let i = 0; i < 6; i++) {
+        const spark = document.createElement('i'); spark.className = 'save-spark';
+        spark.setAttribute('aria-hidden', 'true'); badge.append(spark);
+        const angle = i * Math.PI / 3 - Math.PI / 2;
+        const x = Math.cos(angle) * 29, y = Math.sin(angle) * 29;
+        finishWith(play(spark, [
+          {translate: '0 0', scale: '0', opacity: 0},
+          {translate: `${x * .65}px ${y * .65}px`, scale: '1', opacity: .85, offset: .35},
+          {translate: `${x}px ${y}px`, scale: '.3', opacity: 0}
+        ], {duration: 580, delay: i * 15}, 'spark'), () => spark.remove());
+      }
+    }
+    function record(id) {
+      recentRecord = {id, until: performance.now() + 2400, seen: new WeakSet()};
+      highlightRecord();
+    }
+    function invalid(el) {
+      play(el, [{translate: '0 0'}, {translate: '-3px 0', offset: .25}, {translate: '3px 0', offset: .6}, {translate: '0 0'}], {duration: 220}, 'validation');
+    }
+    document.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || event.isPrimary === false) return;
+      const target = event.target.closest('button:not(:disabled), a[href]:not(.skip-link), summary');
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      ripple(target, event.clientX - rect.left, event.clientY - rect.top);
+    }, {capture: true, passive: true});
+    document.addEventListener('click', event => {
+      const target = event.target.closest('button:not(:disabled), a[href]:not(.skip-link), summary');
+      if (!target) return;
+      if (event.detail === 0) { ripple(target); pop(target.querySelector('svg')); }
+      if (target.matches('[data-category], [data-entry-type]')) pop(target.querySelector('svg') || target);
+    }, true);
+    document.addEventListener('invalid', event => invalid(event.target), true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { stopNumbers(); [...active].forEach(animation => animation.cancel()); }
+    });
+    preference.addEventListener('change', () => { syncPreference(); renderSettings(); });
+    window.addEventListener('resize', () => segments(), {passive: true});
+    syncPreference();
+    return {enabled, systemReduced: () => preference.matches, play, pop, amount, refresh, segments, open, close, toast, record, invalid, syncPreference, stopNumbers};
+  })();
+
+  function finishSavedDialog(id, title, message, recordId = null) {
+    const dialog = $(id);
+    const button = dialog.querySelector('button[type="submit"]');
+    const label = id === 'entryDialog' ? $('saveEntryText') : null;
+    const previousLabel = label?.textContent;
+    dialog.dataset.saved = 'true';
+    if (button) { button.disabled = true; button.classList.add('is-saved'); }
+    if (label) label.textContent = 'Saved';
+    const suffix = isDemo ? ' Sample only; your real data is untouched.' : '';
+    closeDialog(id).then(() => {
+      if (button) { button.disabled = false; button.classList.remove('is-saved'); }
+      if (label) label.textContent = previousLabel;
+      notify(title + '. ' + message + suffix);
+      const text = $('toastText'); text.textContent = '';
+      const heading = document.createElement('strong'); heading.textContent = title;
+      const detail = document.createElement('span'); detail.textContent = message + suffix;
+      text.append(heading, detail);
+      motion.toast(true);
+      if (recordId) motion.record(recordId);
+    });
+  }
+
+  function notify(message, undo = null, persistent = false) {
+    clearTimeout(toastTimer); $('toastText').textContent=message; $('toast').hidden=false;
+    undoAction=undo; $('toastUndo').hidden=!undo; motion.toast();
+    if (!persistent) toastTimer=setTimeout(() => { $('toast').hidden=true; undoAction=null; },undo ? 10000 : 5500);
+  }
+  function savePreferences(next) {
+    if (isDemo) { demoPrefs=next; return true; }
+    try { localStorage.setItem(PREFS_KEY,JSON.stringify(next)); prefs=next; return true; }
+    catch (err) { notify('Could not save settings. Browser storage may be full or blocked.',null,true); return false; }
+  }
+  function commit(mutator, operation, message, undo = null) {
+    const before=clone(getData());
+    mutator(getData());
+    if (!isDemo) {
+      try { localStorage.setItem(STORAGE_KEY,JSON.stringify(realData)); }
+      catch (err) { realData=before; notify('Could not save. Browser storage may be full or blocked. Download a backup.',null,true); return false; }
+      if (sync && operation) queueOperation(operation);
+    }
     render();
+    if (message) notify(message+(isDemo ? ' \u00b7 sample only' : ''),undo);
+    return true;
   }
-
-  async function flush() {
-    if (!sync || syncing) return;
-    syncing = true; setSync('Syncing…', 'busy');
-    try {
-      for (;;) {
-        let out = null;
-        while (queue.length) { out = await api(queue[0]); queue.shift(); saveQueue(); }
-        if (!out) out = await api({ action: 'list' });
-        if (queue.length) continue; // a change was made meanwhile: send it before trusting the sheet's copy
-        applyRemote(out); break;
-      }
-    } catch (err) {
-      setSync(queue.length ? `Not synced · ${queue.length} change(s) waiting` : 'Sheet not reachable', 'warn', err.message);
-    } finally { syncing = false; }
+  function groupBy(list,keyFn) {
+    const map=new Map();
+    list.forEach(row => { const key=keyFn(row); if (!map.has(key)) map.set(key,[]); map.get(key).push(row); });
+    return [...map].map(([key,items]) => ({key,items,total:sum(items)})).sort((a,b) => b.total-a.total || a.key.localeCompare(b.key));
   }
-
-  function setSync(text, kind, detail) {
-    syncState = { text, kind };
-    const btn = $('syncBtn');
-    btn.textContent = sync ? (kind === 'warn' ? '⚠ ' : '☁ ') + text : '☁ Connect Google Sheet';
-    btn.className = 'ghost-btn sync-' + (sync ? kind : 'off');
-    btn.title = detail || '';
-    $('syncStatus').textContent = sync ? text + (detail ? ` (${detail})` : '') : 'Not connected. Data is kept in this browser only.';
+  function emptyState(title,text,action='') { return `<div class="empty-state"><span class="empty-icon">${icon('sprout')}</span><h3>${esc(title)}</h3><p>${esc(text)}</p>${action}</div>`; }
+  function setView(next,scroll=true) {
+    view=['home','activity','plan','more','insights'].includes(next) ? next : 'home';
+    render();
+    if (scroll) { window.scrollTo({top:0,behavior:'instant'}); $('main').focus({preventScroll:true}); }
   }
-
-  // ---------- date helpers ----------
-  const monthOf = (e) => (e.date.length >= 7 ? e.date.slice(0, 7) : null);
-  const yearOf = (e) => e.date.slice(0, 4);
-  const monthLabel = (key, long) => {
-    const [y, m] = key.split('-').map(Number);
-    return long ? new Date(y, m - 1, 1).toLocaleString('en-GB', { month: 'long', year: 'numeric' }) : `${MONTHS[m - 1]} ${String(y).slice(2)}`;
-  };
-  const shiftMonth = (key, delta) => {
-    const [y, m] = key.split('-').map(Number);
-    const d = new Date(y, m - 1 + delta, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-  };
-  const displayDate = (e) => {
-    if (e.date.length === 10) { const [, m, d] = e.date.split('-'); return `${Number(d)} ${MONTHS[Number(m) - 1]}`; }
-    if (e.date.length === 7) return monthLabel(e.date) + ' · no day';
-    return e.date + ' · no month';
-  };
-  const sortByDateDesc = (a, b) => b.date.localeCompare(a.date) || b.amount - a.amount;
-  const sum = (list) => round2(list.reduce((t, e) => t + e.amount, 0));
-
-  // ---------- rendering ----------
+  function navigate(next) { if (location.hash==='#'+next) setView(next); else location.hash=next; }
+  function goMonth(key) { if (key?.length===7 && validDate(key)) { selected=key; chartSelected=null; activityLimit=40; render(); } }
   function render() {
-    const entries = data.entries;
-    $('emptyBanner').hidden = entries.length > 0;
-    $('monthPicker').value = selected;
-
-    const monthEntries = entries.filter((e) => monthOf(e) === selected).sort(sortByDateDesc);
-    const monthTotal = sum(monthEntries);
-    const prevKey = shiftMonth(selected, -1);
-    const prevTotal = sum(entries.filter((e) => monthOf(e) === prevKey));
-    const year = selected.slice(0, 4);
-    const yearEntries = entries.filter((e) => yearOf(e) === year);
-    const allTotal = sum(entries);
-
-    // Summary cards
-    const isCurrent = selected === todayKey;
-    $('lblMonth').textContent = isCurrent ? `This month · ${monthLabel(selected, true)}` : monthLabel(selected, true);
-    $('sumMonth').textContent = rm(monthTotal);
-    if (prevTotal > 0) {
-      const diff = round2(monthTotal - prevTotal);
-      const pct = Math.round((diff / prevTotal) * 100);
-      $('sumMonthDelta').textContent = `${diff >= 0 ? '▲' : '▼'} ${rm(Math.abs(diff))} (${Math.abs(pct)}%) vs ${monthLabel(prevKey, true)}`;
-    } else {
-      $('sumMonthDelta').textContent = `${monthEntries.length} expense${monthEntries.length === 1 ? '' : 's'}`;
-    }
-    $('lblYear').textContent = `${year} total`;
-    $('sumYear').textContent = rm(sum(yearEntries));
-    const undatedInYear = yearEntries.filter((e) => !monthOf(e));
-    $('sumYearSub').textContent = `${yearEntries.length} expenses` + (undatedInYear.length ? ` · incl. ${rm(sum(undatedInYear))} without a month` : '');
-    $('sumAll').textContent = rm(allTotal);
-    const months = [...new Set(entries.map(monthOf).filter(Boolean))].sort();
-    $('sumAllSub').textContent = entries.length ? `${entries.length} expenses since ${months[0] ? monthLabel(months[0], true) : yearOf(entries[0])}` : 'No expenses yet';
-    // Average over every calendar month from the first recorded month up to now (empty months count as 0).
-    if (months.length) {
-      const last = months[months.length - 1] > todayKey ? months[months.length - 1] : todayKey;
-      let span = 0; for (let k = months[0]; k <= last; k = shiftMonth(k, 1)) span++;
-      const monthDated = sum(entries.filter(monthOf));
-      $('sumAvg').textContent = rm(monthDated / span);
-      $('sumAvgSub').textContent = `over ${span} months · excludes items without a month`;
-    } else { $('sumAvg').textContent = rm(0); $('sumAvgSub').textContent = ''; }
-
-    // Month table + category bars
-    $('entriesTitle').textContent = `Expenses · ${monthLabel(selected, true)}`;
-    $('catTitle').textContent = `By category · ${monthLabel(selected, true)}`;
-    $('monthRows').innerHTML = monthEntries.length
-      ? monthEntries.map((e) => rowHtml(e)).join('')
-      : `<tr class="empty"><td colspan="5">Nothing recorded for ${esc(monthLabel(selected, true))} yet.</td></tr>`;
-    $('monthFoot').textContent = rm(monthTotal);
-    $('monthCats').innerHTML = barsHtml(groupBy(monthEntries, (e) => e.category), monthTotal) || '<p class="hint">No spending this month.</p>';
-
-    renderTrend();
-
-    // Totals by year
-    const years = groupBy(entries, yearOf).sort((a, b) => b.key.localeCompare(a.key));
-    $('yearRows').innerHTML = years.map(({ key, total, items }) => {
-      const ms = new Set(items.map(monthOf).filter(Boolean)).size;
-      const monthDated = sum(items.filter(monthOf));
-      return `<tr><td>${esc(key)}</td><td class="num">${ms}</td><td class="num">${ms ? rm(monthDated / ms) : '–'}</td><td class="num">${rm(total)}</td></tr>`;
-    }).join('') || '<tr class="empty"><td colspan="4">No data</td></tr>';
-    $('yearFoot').textContent = rm(allTotal);
-
-    $('allCats').innerHTML = barsHtml(groupBy(entries, (e) => e.category), allTotal) || '<p class="hint">No data yet.</p>';
-
-    // Funds
-    $('fundList').innerHTML = data.funds.map((f) => `<li><span>${esc(f.description)}</span><span>${rm(f.amount)}
-      <span class="row-actions"><button data-del-fund="${esc(f.id)}" aria-label="Delete">✕</button></span></span></li>`).join('')
-      || '<li class="hint">No funds recorded.</li>';
-    $('fundTotal').textContent = rm(sum(data.funds));
-
-    // Categories for the form and the filter
-    const cats = [...new Set([...entries.map((e) => e.category), ...DEFAULT_CATEGORIES])].sort((a, b) => a.localeCompare(b));
-    $('categoryList').innerHTML = cats.map((c) => `<option value="${esc(c)}">`).join('');
-    const filterVal = $('catFilter').value;
-    $('catFilter').innerHTML = '<option value="">All categories</option>' +
-      [...new Set(entries.map((e) => e.category))].sort().map((c) => `<option${c === filterVal ? ' selected' : ''}>${esc(c)}</option>`).join('');
-
-    renderAll();
+    renderHeader(); renderHome(); renderActivity(); renderPlan(); renderInsights(); renderSettings(); hydrateIcons(); motion.refresh();
   }
-
-  function rowHtml(e, withYear) {
-    return `<tr>
-      <td class="date">${esc(withYear ? fullDate(e) : displayDate(e))}</td>
-      <td><span class="tag">${esc(e.category)}</span></td>
-      <td>${esc(e.description)}${e.note ? `<span class="note">${esc(e.note)}</span>` : ''}</td>
-      <td class="num">${rm(e.amount)}</td>
-      <td class="row-actions"><button data-edit="${esc(e.id)}" aria-label="Edit">✎</button><button data-del="${esc(e.id)}" aria-label="Delete">✕</button></td>
-    </tr>`;
-  }
-
-  function groupBy(list, keyFn) {
-    const map = new Map();
-    list.forEach((e) => { const k = keyFn(e); if (!map.has(k)) map.set(k, []); map.get(k).push(e); });
-    return [...map].map(([key, items]) => ({ key, items, total: sum(items) })).sort((a, b) => b.total - a.total);
-  }
-
-  function barsHtml(groups, total) {
-    if (!groups.length || total <= 0) return '';
-    const max = groups[0].total;
-    return groups.map((g) => `<div class="bar-row" title="${esc(g.key)}: ${rm(g.total)}">
-      <span class="name">${esc(g.key)}</span>
-      <span class="bar-track"><span class="bar-fill" style="width:${(g.total / max) * 100}%;display:block"></span></span>
-      <span class="amt">${rm(g.total)}<span class="pct">${Math.round((g.total / total) * 100)}%</span></span>
-    </div>`).join('');
-  }
-
-  function renderTrend() {
-    const keys = []; for (let i = 11; i >= 0; i--) keys.push(shiftMonth(selected, -i));
-    const totals = keys.map((k) => sum(data.entries.filter((e) => monthOf(e) === k)));
-    const max = Math.max(...totals, 1);
-    $('trend').innerHTML = keys.map((k, i) => `<button class="col${k === selected ? ' active' : ''}" data-month="${k}" title="${monthLabel(k, true)}: ${rm(totals[i])}">
-      <span class="bar" style="height:${(totals[i] / max) * 100}%">${totals[i] ? `<span class="val">${money.format(Math.round(totals[i]))}</span>` : ''}</span>
-      <span class="lbl">${monthLabel(k)}</span></button>`).join('');
-  }
-
-  function renderAll() {
-    const q = $('search').value.trim().toLowerCase();
-    const cat = $('catFilter').value;
-    const list = data.entries.filter((e) => (!cat || e.category === cat) &&
-      (!q || `${e.description} ${e.note} ${e.category} ${e.date}`.toLowerCase().includes(q))).sort(sortByDateDesc);
-    $('allRows').innerHTML = list.map((e) => rowHtml(e, true)).join('')
-      || '<tr class="empty"><td colspan="5">No matching expenses.</td></tr>';
-    $('searchSum').textContent = `${list.length} expenses · ${rm(sum(list))}`;
-  }
-  const fullDate = (e) => (e.date.length === 10 ? `${displayDate(e)} ${e.date.slice(0, 4)}` : displayDate(e));
-
-  // ---------- form ----------
-  function defaultDate() {
-    if (selected === todayKey) return `${todayKey}-${String(now.getDate()).padStart(2, '0')}`;
-    return `${selected}-01`;
-  }
-  function resetForm() {
-    $('entryForm').reset();
-    $('editId').value = '';
-    $('fDate').value = defaultDate();
-    $('fDate').required = true;
-    $('saveBtn').textContent = 'Add expense';
-    $('cancelEdit').hidden = true;
-    $('dateHint').textContent = '';
-  }
-  function startEdit(id) {
-    const e = data.entries.find((x) => x.id === id); if (!e) return;
-    $('editId').value = e.id;
-    $('fCategory').value = e.category;
-    $('fDesc').value = e.description;
-    $('fAmount').value = e.amount;
-    $('fNote').value = e.note;
-    if (e.date.length === 10) { $('fDate').value = e.date; $('fDate').required = true; $('dateHint').textContent = ''; }
-    else { $('fDate').value = ''; $('fDate').required = false; $('dateHint').textContent = `Saved as "${displayDate(e)}". Leave the date blank to keep it.`; }
-    $('saveBtn').textContent = 'Save changes';
-    $('cancelEdit').hidden = false;
-    $('entryForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
-    $('fAmount').focus();
-  }
-
-  $('entryForm').addEventListener('submit', (ev) => {
-    ev.preventDefault();
-    const id = $('editId').value;
-    const existing = id && data.entries.find((x) => x.id === id);
-    const date = $('fDate').value || (existing ? existing.date : '');
-    const amount = round2(Number($('fAmount').value));
-    if (!date || !Number.isFinite(amount) || amount < 0) return;
-    const entry = {
-      id: id || newId(), date, amount,
-      category: $('fCategory').value.trim() || 'Other',
-      description: $('fDesc').value.trim(),
-      note: $('fNote').value.trim(),
+  function renderHeader() {
+    const titles={
+      home:{eyebrow:'A LITTLE CLARITY, EVERY DAY',title:'Your money, <em>in balance.</em>',sub:"The little things add up. Let's make them count.",crumb:'Overview'},
+      activity:{eyebrow:'EVERY LITTLE THING',title:'Your everyday <em>story.</em>',sub:'A coffee. A grocery run. A clearer picture.',crumb:'Transactions'},
+      plan:{eyebrow:'MAKE ROOM FOR WHAT MATTERS',title:'A little <em>room to breathe.</em>',sub:'Not a restriction. Just a little intention.',crumb:'Monthly plan'},
+      insights:{eyebrow:'TAKE A STEP BACK',title:'See the <em>bigger picture.</em>',sub:'Your spending, with a little perspective.',crumb:'Insights'},
+      more:{eyebrow:'JUST THE WAY YOU LIKE IT',title:'Your little <em>control room.</em>',sub:'Your preferences. Your data. Your space.',crumb:'Settings & data'}
     };
-    if (existing) Object.assign(existing, entry); else data.entries.push(entry);
-    save(); queueOp({ action: 'put', entry });
-    if (monthOf(entry) && monthOf(entry) !== selected) selected = monthOf(entry);
-    resetForm(); render();
-  });
-  $('cancelEdit').addEventListener('click', resetForm);
-
-  document.addEventListener('click', (ev) => {
-    const t = ev.target.closest('button'); if (!t) return;
-    if (t.dataset.edit) startEdit(t.dataset.edit);
-    else if (t.dataset.del) {
-      const e = data.entries.find((x) => x.id === t.dataset.del);
-      if (e && confirm(`Delete "${e.description || e.category}" (${rm(e.amount)})?`)) {
-        data.entries = data.entries.filter((x) => x !== e); save(); render();
-        queueOp({ action: 'del', id: e.id });
-      }
-    } else if (t.dataset.delFund) {
-      data.funds = data.funds.filter((f) => f.id !== t.dataset.delFund); save(); render();
-      queueOp({ action: 'delFund', id: t.dataset.delFund });
-    } else if (t.dataset.month) { selected = t.dataset.month; resetForm(); render(); }
-  });
-
-  $('fundForm').addEventListener('submit', (ev) => {
-    ev.preventDefault();
-    const fund = { id: newId(), description: $('fundDesc').value.trim(), amount: round2(Number($('fundAmount').value)) };
-    data.funds.push(fund);
-    save(); ev.target.reset(); render();
-    queueOp({ action: 'putFund', fund });
-  });
-
-  // ---------- month navigation ----------
-  const go = (key) => { if (key) { selected = key; resetForm(); render(); } };
-  $('prevMonth').addEventListener('click', () => go(shiftMonth(selected, -1)));
-  $('nextMonth').addEventListener('click', () => go(shiftMonth(selected, 1)));
-  $('thisMonth').addEventListener('click', () => go(todayKey));
-  $('monthPicker').addEventListener('change', (ev) => go(ev.target.value));
-  $('search').addEventListener('input', renderAll);
-  $('catFilter').addEventListener('change', renderAll);
-
-  // ---------- import / export ----------
-  function download(name, text, type) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type }));
-    a.download = name; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    const copy=titles[view];
+    $('pageEyebrow').textContent=copy.eyebrow; $('pageTitle').innerHTML=copy.title; $('pageSubtitle').textContent=copy.sub; $('breadcrumbPage').textContent=copy.crumb;
+    Object.keys(titles).forEach(key => { $(key+'View').hidden=key!==view; });
+    $$('[data-view]').forEach(a => { const active=a.dataset.view===view || (view==='insights' && a.closest('.bottom-nav') && a.dataset.view==='more'); if (active) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current'); });
+    $('periodTools').hidden=view==='more'; $('monthLabel').textContent=monthName(selected,true); $('monthPicker').value=selected;
+    $('thisMonth').hidden=selected===currentMonth;
+    $('prevMonth').disabled=selected==='0001-01'; $('nextMonth').disabled=selected==='9999-12';
+    $('demoBanner').hidden=!isDemo;
+    $('useReal').innerHTML=(realData.entries.length || realData.funds.length ? 'Back to my tracker' : 'Make it yours')+icon('arrowUpRight');
+    document.body.classList.toggle('amounts-hidden',prefs.hideAmounts);
+    $('privacyToggle').setAttribute('aria-pressed',String(prefs.hideAmounts));
+    $('privacyToggle').setAttribute('aria-label',prefs.hideAmounts ? 'Show amounts on screen' : 'Hide amounts on screen');
+    $('privacyToggle').innerHTML=icon(prefs.hideAmounts ? 'eyeOff' : 'eye');
+    document.title=`${copy.crumb} \u00b7 KakiBudget`;
+    updateSyncLabels();
+    const cats=[...new Set([...DEFAULT_CATEGORIES,...getData().entries.map(e=>e.category)])].sort((a,b)=>a.localeCompare(b));
+    $('categoryList').innerHTML=cats.map(cat=>`<option value="${esc(cat)}">${esc(displayCategory(cat))}</option>`).join('');
+    const filter=$('categoryFilter').value;
+    const used=[...new Set(getData().entries.map(e=>e.category))].sort((a,b)=>a.localeCompare(b));
+    $('categoryFilter').innerHTML='<option value="">All categories</option>'+used.map(cat=>`<option value="${esc(cat)}"${cat===filter?' selected':''}>${esc(displayCategory(cat))}</option>`).join('');
+    if (!used.includes(filter)) $('categoryFilter').value='';
   }
-  const stamp = () => new Date().toISOString().slice(0, 10);
+  function renderHome() {
+    const list=monthEntries(); const total=sum(list); const budget=getBudget();
+    motion.amount('monthTotal',total,true);
+    $('monthTotal').closest('.hero-money').classList.toggle('long-number',fmt.format(total).length>10);
+    $('heroMonth').textContent=selected===currentMonth ? 'THIS MONTH' : MONTHS[Number(selected.slice(5,7))-1].toUpperCase()+' '+selected.slice(0,4);
+    const prevKey=shiftMonth(selected,-1); let previous=getData().entries.filter(e=>monthOf(e)===prevKey);
+    let comparisonLabel='vs '+monthName(prevKey); let compareTotal=total;
+    if (selected===currentMonth && ![...list,...previous].some(e=>e.date.length<10)) {
+      previous=previous.filter(e=>Number(e.date.slice(8,10))<=currentDate.getDate());
+      compareTotal=sum(list.filter(e=>Number(e.date.slice(8,10))<=currentDate.getDate()));
+      comparisonLabel=`vs 1\u2013${Math.min(currentDate.getDate(),daysInMonth(prevKey))} ${MONTHS[Number(prevKey.slice(5,7))-1]}`;
+    } else if (selected===currentMonth) comparisonLabel='vs full '+MONTHS[Number(prevKey.slice(5,7))-1];
+    const prevTotal=sum(previous);
+    if (prevTotal>0 && list.length) {
+      const delta=round((compareTotal-prevTotal)/prevTotal*100); const lower=delta<=0;
+      $('monthDelta').innerHTML=`<span class="delta-badge${lower?'':' up'}">${icon(lower?'arrowDown':'arrowUp')}<span class="sensitive">${fmt.format(Math.abs(delta)).replace(/\.00$/,'')}%</span></span><span>${esc(comparisonLabel)}${lower ? ' \u00b7 a little lighter' : ''}</span>`;
+    } else $('monthDelta').innerHTML=`<span>${list.length ? `${list.length} recorded moment${list.length===1?'':'s'}. A clearer picture.` : 'A fresh start. A little more possibility.'}</span>`;
+    if (budget && budget>0) {
+      const left=round(budget-total); const pct=Math.max(0,total/budget*100);
+      $('heroBudget').innerHTML=`<div class="budget-line"><span><strong class="sensitive">${esc(rm(Math.abs(left)))}</strong> ${left>=0?'left to spend':'over your plan'}</span><button data-action="budget" aria-label="Edit monthly spending limit">Your plan ${icon('edit')}</button></div><div class="progress-track" role="progressbar" aria-label="Monthly budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100,Math.round(pct))}" aria-valuetext="${Math.round(pct)} percent of monthly budget used"><div class="progress-fill${pct>100?' over':''}" style="width:${Math.min(100,pct)}%"></div></div><div class="budget-scale"><span>${Math.round(pct)}% of your plan</span><span class="sensitive">${esc(rm(budget))} limit</span></div>`;
+    } else $('heroBudget').innerHTML=`<div class="no-budget"><p>A little plan goes a long way.</p><button data-action="budget">Set a monthly limit ${icon('arrowUpRight').replace('<svg','<svg style="display:inline;width:11px;height:11px;vertical-align:middle"')}</button></div>`;
+    const days=selected===currentMonth ? currentDate.getDate() : daysInMonth(selected);
+    motion.amount('dailyAverage',total/days);
+    $('dailyAverage').classList.toggle('long-number',rm(total/days).length>12);
+    $('dailyAverageNote').textContent=selected===currentMonth ? `Across ${days} day${days===1?'':'s'} this month` : selected>currentMonth ? 'Planned, across the full month' : `Across all ${days} days`;
+    const expenseCount=list.filter(e=>e.amount>=0).length; const refundCount=list.length-expenseCount;
+    $('transactionCount').innerHTML=`${expenseCount}<span class="stat-unit">expense${expenseCount===1?'':'s'}</span>`;
+    $('transactionNote').textContent=refundCount ? `Plus ${refundCount} refund${refundCount===1?'':'s'}` : 'Every ringgit, accounted for';
+    const daysData=Array.from({length:7},(_,i)=>sum(list.filter(e=>e.date.length===10 && Number(e.date.slice(8,10))===Math.max(1,days-6+i))));
+    const max=Math.max(...daysData,1);
+    const points=daysData.map((n,i)=>`${i*11},${25-20*Math.max(0,n)/max}`).join(' ');
+    $('dailySparkline').innerHTML=`<svg viewBox="0 0 67 30" fill="none"><polyline points="${points}" stroke="#90aa72" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    $('countSparkline').innerHTML=daysData.map(n=>`<i style="height:${Math.max(8,Math.min(100,n/max*100))}%"></i>`).join('');
+    renderChart(list);
+    $('categoryBreakdown').innerHTML=categoriesHTML(list,4,false);
+    const recent=list.slice(0,5);
+    $('recentTransactions').innerHTML=recent.length ? recent.map(e=>transactionHTML(e)).join('') : emptyState('Every story starts somewhere.','Add your first expense. We will take care of the big picture.','<button class="button secondary" data-action="add">'+icon('plus')+'Add your first expense</button>');
+  }
+  function renderChart(list) {
+    $$('[data-chart]').forEach(button=>{const active=button.dataset.chart===chartMode; button.classList.toggle('active',active); button.setAttribute('aria-pressed',String(active));});
+    let bars=[];
+    if (chartMode==='daily') {
+      const days=daysInMonth(selected);
+      bars=Array.from({length:days},(_,index)=>{ const day=index+1; const key=selected+'-'+pad(day); return {key,value:sum(list.filter(e=>e.date===key)),label:String(day),tick:day===1||day%5===0||day===days,current:key===today,future:key>today}; });
+      $('chartCaption').textContent='Your month, one day at a time.'; $('chartLegend').textContent='Daily spending';
+    } else {
+      bars=Array.from({length:12},(_,index)=>{const key=shiftMonth(selected,index-11);return {key,value:sum(getData().entries.filter(e=>monthOf(e)===key)),label:MONTHS[Number(key.slice(5,7))-1],tick:index%2===0||index===11,current:key===selected,future:key>currentMonth};});
+      $('chartCaption').textContent='A little perspective on the past year.'; $('chartLegend').textContent='Monthly spending';
+    }
+    const maxVal=Math.max(...bars.map(b=>Math.max(0,b.value)),1);
+    const unit=maxVal>1000?500:maxVal>250?100:maxVal>50?25:10;
+    const ceiling=Math.max(unit,Math.ceil(maxVal/unit)*unit);
+    const tickValue=n=>n>=1000 ? `${Math.round(n/100)/10}k` : String(Math.round(n));
+    $('spendingChart').innerHTML=`<div class="chart-axis" aria-hidden="true"><span>${tickValue(ceiling)}</span><span>${tickValue(ceiling/2)}</span><span>0</span></div><div class="chart-grid" aria-hidden="true"><i></i><i></i><i></i></div><div class="chart-columns">${bars.map(b=>`<button class="chart-column${b.current?' current':''}${b.future?' future':''}${chartSelected===b.key?' is-selected':''}" data-chart-key="${b.key}" data-chart-value="${b.value}" title="${esc(chartMode==='daily'?dateLabel(b.key,true):monthName(b.key,true))}: ${esc(rm(b.value))}" aria-label="${esc(chartMode==='daily'?dateLabel(b.key,true):monthName(b.key,true))}: ${esc(rm(b.value))}${chartMode==='monthly'?'. Select to view this month.':''}"${prefs.hideAmounts?' tabindex="-1"':''}><span class="chart-bar" style="height:${Math.max(0,b.value)/ceiling*100}%"></span>${b.tick?`<span class="chart-tick" aria-hidden="true">${b.label}</span>`:''}</button>`).join('')}</div>`;
+    const picked=bars.find(b=>b.key===chartSelected);
+    $('chartReadout').textContent=picked ? `${chartMode==='daily'?dateLabel(picked.key):monthName(picked.key)} \u00b7 ${rm(picked.value)}` : chartMode==='monthly'?'Tap a month to explore':'Tap a bar to explore';
+    const undated=list.filter(e=>e.date.length===7);
+    const refunds=list.filter(e=>e.amount<0);
+    if (chartMode==='daily' && undated.length) $('chartInsight').textContent=`${undated.length} month-only record${undated.length===1?' is':'s are'} in your total, not this daily chart.`;
+    else if (chartMode==='daily' && refunds.length) $('chartInsight').textContent='Daily bars show net spending. Negative daily totals sit at the baseline.';
+    else {
+      const top=groupBy(list,e=>e.category)[0];
+      $('chartInsight').textContent=top && sum(list)>0 ? `${displayCategory(top.key)} is your biggest category this month.` : 'A little awareness goes a long way.';
+    }
+    motion.refresh();
+  }
+  function categoriesHTML(list,limit=Infinity,withBars=false) {
+    const groups=groupBy(list,e=>e.category); const positiveTotal=groups.reduce((s,g)=>s+Math.max(0,g.total),0);
+    if (!groups.length) return emptyState('A place for every ringgit.','Your categories will take shape as you add expenses.');
+    const shown=groups.slice(0,limit); const max=Math.max(...groups.map(g=>Math.max(0,g.total)),1);
+    const spectrum=withBars ? '' : `<div class="category-spectrum" aria-hidden="true">${groups.filter(g=>g.total>0).map(g=>`<span style="width:${g.total/positiveTotal*100}%;background:${categoryStyle(g.key).bar}"></span>`).join('')}</div>`;
+    return spectrum+`<div class="category-list">${shown.map(g=>{const c=categoryStyle(g.key); const pct=positiveTotal>0&&g.total>=0 ? Math.round(g.total/positiveTotal*100)+'%' : 'net refund';return `<div class="category-item" style="${categoryCSS(c)}"><span class="category-icon">${icon(c.icon)}</span><div class="category-info"><strong title="${esc(displayCategory(g.key))}">${esc(displayCategory(g.key))}</strong>${withBars?`<div class="mini-track" aria-hidden="true"><span style="width:${Math.max(0,g.total)/max*100}%"></span></div>`:`<small>${g.items.length} moment${g.items.length===1?'':'s'}</small>`}</div><div class="category-amount"><span class="sensitive">${esc(rm(g.total))}</span><small>${pct}${withBars?(groups.some(x=>x.total<0)?' of positive totals':' of spending'):''}</small></div></div>`;}).join('')}</div>`+(groups.length>limit?`<p class="category-more">And ${groups.length-limit} more categor${groups.length-limit===1?'y':'ies'}. All part of the picture.</p>`:'');
+  }
+  function transactionHTML(entry) {
+    const c=categoryStyle(entry.category);
+    return `<button class="transaction-row" data-edit="${esc(entry.id)}" aria-label="Edit ${esc(entry.description||displayCategory(entry.category))}, ${esc(rm(entry.amount))}, ${esc(dateLabel(entry.date,true))}"><span class="transaction-icon" style="${categoryCSS(c)}">${icon(c.icon)}</span><span class="transaction-info"><strong>${esc(entry.description||displayCategory(entry.category))}</strong><small>${esc(displayCategory(entry.category))}${entry.note?' \u00b7 '+esc(entry.note):''}</small></span><span class="transaction-right"><strong class="sensitive${entry.amount<0?' refund-amount':''}">${entry.amount<0?'+':'\u2212'} ${esc(rm(Math.abs(entry.amount)))}</strong><small>${entry.amount<0?'Refund \u00b7 ':''}${esc(relativeDate(entry.date))}</small></span><span class="row-chevron">${icon('chevronRight')}</span></button>`;
+  }
+  function renderActivity() {
+    const query=$('search').value.trim().toLowerCase(); const category=$('categoryFilter').value; const sort=$('sortOrder').value;
+    let list=getData().entries.filter(e=>(activityScope==='all'||monthOf(e)===selected)&&(!category||e.category===category)&&(!query||`${e.description} ${e.note} ${e.category} ${displayCategory(e.category)} ${e.date}`.toLowerCase().includes(query)));
+    list.sort(sort==='largest' ? (a,b)=>b.amount-a.amount||sortNewest(a,b) : sort==='oldest' ? (a,b)=>a.date.localeCompare(b.date)||a.amount-b.amount : sortNewest);
+    $$('[data-scope]').forEach(b=>{const active=b.dataset.scope===activityScope;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));if (b.dataset.scope==='month') b.textContent=selected===currentMonth?'This month':monthName(selected);});
+    $('resultsCount').textContent=`${list.length} record${list.length===1?'':'s'}${activityScope==='all'?' \u00b7 all time':''}`;
+    motion.amount('resultsSum',sum(list));
+    const visible=list.slice(0,activityLimit); let html=''; let lastDate=null;
+    visible.forEach(entry=>{if (sort!=='largest' && entry.date!==lastDate) { html+=`<div class="date-group-title"><span>${esc(relativeDate(entry.date))}</span><small>${entry.date.length===10?esc(entry.date.slice(0,4)):''}</small></div>`; lastDate=entry.date; } html+=transactionHTML(entry);});
+    const hasFilters=query||category;
+    $('activityTransactions').innerHTML=html || emptyState(hasFilters?'Nothing here just yet.':'A fresh page in your story.',hasFilters?'Try a different search or category.':'Add a little thing you spent on, or switch to All time to see older records.',hasFilters?'<button class="button secondary" data-action="clearFilters">Clear filters</button>':'<button class="button secondary" data-action="add">'+icon('plus')+'Add an expense</button>');
+    $('showMore').hidden=list.length<=activityLimit; $('showMore').textContent=`Show more (${Math.max(0,list.length-activityLimit)} remaining)`; motion.refresh();
+  }
+  function renderPlan() {
+    const list=monthEntries(); const total=sum(list); const budget=getBudget();
+    if (budget) {
+      const pct=Math.max(0,total/budget*100); const left=budget-total;
+      $('planSummary').innerHTML=`<p class="plan-kicker">${esc(monthName(selected,true))} \u00b7 YOUR PLAN</p><h2>${left>=0?'Room to breathe.':'Time for a little reset.'}</h2><div class="budget-ring" style="--progress:${Math.min(100,pct)}%;--ring-color:${pct>100?'#b77b57':'#31553c'}" role="img" aria-label="${Math.round(pct)} percent of budget used"><div><strong>${Math.round(pct)}<span style="font-size:18px">%</span></strong><small>of your plan used</small></div></div><p class="remaining-message"><strong class="sensitive">${esc(rm(Math.abs(left)))}</strong> ${left>=0?'left for this month.':'above your monthly plan.'}</p><div class="budget-details"><div><span>Spent so far</span><strong class="sensitive">${esc(rm(total))}</strong></div><div><span>Your monthly limit</span><strong class="sensitive">${esc(rm(budget))}</strong></div></div><button class="button secondary full" data-action="budget">${icon('edit')}Adjust my plan</button>`;
+    } else $('planSummary').innerHTML=`<p class="plan-kicker">${esc(monthName(selected,true))}</p><h2>A little intention.</h2>${emptyState('More room for what matters.','Set a monthly spending limit. See where you stand without sweating every little thing.','<button class="button primary" data-action="budget">'+icon('plus')+'Make a monthly plan</button>')}`;
+    $('planCategories').innerHTML=categoriesHTML(list,Infinity,true);
+    motion.amount('fundTotal',sum(getData().funds));
+    $('fundList').innerHTML=getData().funds.length ? getData().funds.map(f=>`<div class="fund-row"><span>${esc(f.description)}</span><strong class="sensitive">${esc(rm(f.amount))}</strong><button class="icon-button danger" data-delete-fund="${esc(f.id)}" aria-label="Delete ${esc(f.description)}">${icon('trash')}</button></div>`).join('') : '<p class="panel-note">Nothing here yet. Record a contribution, gift or other funds when they come in.</p>';
+  }
+  function renderInsights() {
+    const entries=getData().entries; const total=sum(entries); const year=selected.slice(0,4); const yearEntries=entries.filter(e=>yearOf(e)===year);
+    const months=[...new Set(entries.map(monthOf).filter(Boolean))].sort();
+    const latest=months.length ? (months.at(-1)>currentMonth?months.at(-1):currentMonth) : currentMonth;
+    const distance=(a,b)=>(Number(b.slice(0,4))-Number(a.slice(0,4)))*12+Number(b.slice(5,7))-Number(a.slice(5,7))+1;
+    const span=months.length ? distance(months[0],latest) : 0;
+    const yearOnly=yearEntries.filter(e=>e.date.length===4);
+    $('insightStats').innerHTML=`<article class="insight-stat"><small>All-time spending</small><strong class="sensitive">${esc(rm(total))}</strong><p>${entries.length} records${months.length?' \u00b7 since '+esc(monthName(months[0])):''}</p></article><article class="insight-stat"><small>${esc(year)} total</small><strong class="sensitive">${esc(rm(sum(yearEntries)))}</strong><p>${yearEntries.length} records${yearOnly.length?' \u00b7 includes '+yearOnly.length+' year-only':''}</p></article><article class="insight-stat"><small>Monthly average</small><strong class="sensitive">${esc(rm(span?sum(entries.filter(monthOf))/span:0))}</strong><p>${span?`${span} calendar months, including empty months. Year-only records excluded.`:'Add expenses to start seeing your average.'}</p></article>`;
+    const years=groupBy(entries,yearOf).sort((a,b)=>b.key.localeCompare(a.key));
+    $('yearRows').innerHTML=years.length ? years.map(g=>{const ms=new Set(g.items.map(monthOf).filter(Boolean)).size;return `<tr><td>${esc(g.key)}</td><td>${ms}</td><td class="sensitive">${ms?esc(rm(sum(g.items.filter(monthOf))/ms)):'\u2014'}</td><td class="sensitive">${esc(rm(g.total))}</td></tr>`;}).join('') : '<tr><td colspan="4">Your bigger picture starts with your first expense.</td></tr>';
+    $('allCategories').innerHTML=categoriesHTML(entries,Infinity,true);
+  }
+  function renderSettings() {
+    $('motionToggle').setAttribute('aria-pressed',String(motion.enabled()));
+    $('motionToggle').disabled=motion.systemReduced();
+    $('motionSettingLabel').textContent=motion.systemReduced()?'Off to respect your device\'s reduced-motion setting.':prefs.reduceMotion?'Off. Everything still works at your pace.':'On. Gentle taps, transitions and save moments.';
+    $('settingsSyncLabel').textContent=isDemo?'Switch to your tracker before connecting.':sync?syncText:'Optional. Keep your devices in step.';
+    $('exploreDemo').querySelector('strong').textContent=isDemo?'Back to my tracker':'Explore sample data';
+    $('exploreDemo').querySelector('small').textContent=isDemo?'Leave the playground. Your real data is untouched.':'A safe playground, separate from your data';
+  }
 
-  $('exportJson').addEventListener('click', () => {
-    download(`kakibudget-backup-${stamp()}.json`,
-      JSON.stringify({ app: 'kakibudget', version: 1, exported: new Date().toISOString(), ...data }, null, 1), 'application/json');
+  // Dialogs retain focus, close with Escape and behave as bottom sheets on phones.
+  function openDialog(id) {
+    const dialog=$(id); if(dialog.open)return;
+    delete dialog.dataset.saved; dialog.showModal();
+    document.body.classList.add('modal-open');
+    document.body.classList.toggle('entry-open',$('entryDialog').open);
+    motion.open(dialog);
+  }
+  function closeDialog(id) { return motion.close($(id)); }
+  function ask(title,message,accept='Continue',destructive=false) {
+    if (confirmResolver) confirmResolver(false);
+    $('confirmTitle').textContent=title; $('confirmMessage').textContent=message; $('confirmAccept').textContent=accept;
+    $('confirmCancel').textContent=destructive?'Keep it':'Cancel'; $('confirmAccept').classList.toggle('destructive',destructive);
+    openDialog('confirmDialog'); $('confirmCancel').focus();
+    return new Promise(resolve=>{confirmResolver=resolve;});
+  }
+  async function resolveAsk(result) { const resolve=confirmResolver; confirmResolver=null; await closeDialog('confirmDialog'); resolve?.(result); }
+  function setEntryType(type) { entryType=type; $$('[data-entry-type]').forEach(b=>{const active=b.dataset.entryType===type;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}); $('saveEntryText').textContent=$('editId').value?'Save changes':type==='refund'?'Save refund':'Save expense'; motion.segments($('entryDialog')); }
+  function setDatePrecision(value,initial) {
+    const old=$('fDate').value || defaultDate();
+    if (value==='year') { $('fDate').type='text'; $('fDate').inputMode='numeric'; $('fDate').pattern='[0-9]{4}'; $('fDate').maxLength=4; $('fDate').placeholder='2026'; $('fDate').value=initial||old.slice(0,4); }
+    else { $('fDate').removeAttribute('pattern'); $('fDate').removeAttribute('maxlength'); $('fDate').removeAttribute('inputmode'); $('fDate').type=value==='month'?'month':'date'; const month=old.length>=7?old.slice(0,7):old+'-01'; $('fDate').value=initial||(value==='month'?month:old.length===10?old:month+'-01'); }
+  }
+  function updateQuickCategories() { $$('[data-category]').forEach(button=>{const chosen=button.dataset.category===$('fCategory').value;button.classList.toggle('chosen',chosen);button.setAttribute('aria-pressed',String(chosen));}); }
+  function openEntry(id=null) {
+    const entry=id?getData().entries.find(e=>e.id===id):null;
+    if (id&&!entry) return;
+    $('entryForm').reset(); $('editId').value=entry?.id||''; $('entryError').textContent=''; $('entryDetails').open=false;
+    $('entryTitle').textContent=entry?'A little adjustment':'Add an expense';
+    $('fAmount').value=entry?Math.abs(entry.amount):''; $('fCategory').value=entry?.category||'Grocery'; $('fDesc').value=entry?.description||''; $('fNote').value=entry?.note||'';
+    const date=entry?.date||defaultDate(); const precision=date.length===4?'year':date.length===7?'month':'day';
+    $('datePrecision').value=precision; setDatePrecision(precision,date);
+    if (precision!=='day'||entry?.note) $('entryDetails').open=true;
+    $('deleteEntry').hidden=!entry;
+    $('entrySaveNote').innerHTML=icon('shield')+(isDemo?'Sample mode. Your real data is untouched.':sync?'Saved locally first, then sent to your Sheet.':'Saved on this device. A little less to remember.');
+    setEntryType(entry?.amount<0?'refund':'expense'); updateQuickCategories();
+    openDialog('entryDialog');
+    // Avoid summoning a software keyboard before the user has seen the form.
+    if (matchMedia('(min-width: 600px)').matches) $('fAmount').focus();
+    else $('entryDialog').querySelector('.close-dialog').focus({preventScroll:true});
+  }
+  $('entryForm').addEventListener('submit',event=>{
+    event.preventDefault(); if($('entryDialog').dataset.saved==='true')return;
+    const id=$('editId').value; const existing=id?getData().entries.find(e=>e.id===id):null;
+    const value=Number($('fAmount').value); const date=$('fDate').value.trim();
+    if (!Number.isFinite(value)||value<0||value>999999999.99) { $('entryError').textContent='Enter an amount between RM 0.00 and RM 999,999,999.99.'; return; }
+    if (!validDate(date)) { $('entryError').textContent='Choose a valid day, month or four-digit year.'; return; }
+    const entry={id:id||uid(),date,amount:round(value)*(entryType==='refund'?-1:1),category:$('fCategory').value.trim()||'Other',description:$('fDesc').value.trim(),note:$('fNote').value.trim()};
+    if (commit(data=>{const index=data.entries.findIndex(e=>e.id===entry.id); if (index>=0) data.entries[index]=entry; else data.entries.push(entry);},{action:'put',entry})) {
+      if (monthOf(entry)) selected=monthOf(entry);
+      else { activityScope='all'; if (view==='home') navigate('activity'); }
+      render();
+      finishSavedDialog('entryDialog',existing?'Changes saved':entryType==='refund'?'Refund recorded':'Expense added','One less thing to remember.',entry.id);
+    } else $('entryError').textContent='This browser could not save the change. Check that browser storage is available.';
   });
-  $('exportCsv').addEventListener('click', () => {
-    const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = [['Date', 'Category', 'Description', 'Amount (RM)', 'Note'].map(q).join(',')]
-      .concat([...data.entries].sort((a, b) => a.date.localeCompare(b.date)).map((e) => [e.date, e.category, e.description, e.amount.toFixed(2), e.note].map(q).join(',')));
-    download(`kakibudget-${stamp()}.csv`, '﻿' + lines.join('\r\n'), 'text/csv');
+  async function deleteExpense(id) {
+    const entry=getData().entries.find(e=>e.id===id); if (!entry) return;
+    if (!await ask('Let this one go?',`Delete ${entry.description||entry.category} (${rm(entry.amount)})?${!isDemo&&sync?' This also deletes it from your Google Sheet.':''}`,'Delete expense',true)) return;
+    const mode=isDemo; const snapshot=clone(entry);
+    const undo=()=>{if (isDemo!==mode) {notify('Return to the tracker where you deleted this expense first.');return;} commit(data=>{if(!data.entries.some(e=>e.id===snapshot.id))data.entries.push(snapshot);},{action:'put',entry:snapshot},'Expense restored.');};
+    if (commit(data=>{data.entries=data.entries.filter(e=>e.id!==id);},{action:'del',id},'Expense deleted.',undo)) closeDialog('entryDialog');
+  }
+  function openBudget() { $('budgetForm').reset(); $('budgetMonthLabel').textContent=monthName(selected,true); $('budgetAmount').value=getBudget()||''; $('budgetError').textContent=''; $('removeBudget').hidden=!getBudget(); openDialog('budgetDialog'); }
+  $('budgetForm').addEventListener('submit',event=>{
+    event.preventDefault(); if($('budgetDialog').dataset.saved==='true')return; const amount=Number($('budgetAmount').value);
+    if (!Number.isFinite(amount)||amount<=0||amount>999999999.99) { $('budgetError').textContent='Enter a valid monthly limit greater than zero.'; return; }
+    const next=clone(getPrefs()); next.budgets[selected]=round(amount); if ($('budgetDefault').checked) next.defaultBudget=round(amount);
+    if (savePreferences(next)) {render();finishSavedDialog('budgetDialog','Plan saved','A little intention, set.');} else $('budgetError').textContent='This browser could not save the plan. Check that browser storage is available.';
   });
-  $('importJson').addEventListener('change', async (ev) => {
-    const file = ev.target.files[0]; ev.target.value = '';
-    if (!file) return;
+  $('removeBudget').addEventListener('click',()=>{const next=clone(getPrefs());next.budgets[selected]=null;if(savePreferences(next)){closeDialog('budgetDialog');render();notify("This month's limit has been removed.");}});
+  function openFund() { $('fundForm').reset(); $('fundError').textContent=''; openDialog('fundDialog'); }
+  $('fundForm').addEventListener('submit',event=>{
+    event.preventDefault(); if($('fundDialog').dataset.saved==='true')return; const amount=Number($('fundAmount').value);const description=$('fundDesc').value.trim();
+    if (!Number.isFinite(amount)||amount<0||amount>999999999.99||!description) { $('fundError').textContent='Add a description and a valid non-negative amount.'; return; }
+    const fund={id:uid(),description,amount:round(amount)};
+    if (commit(data=>data.funds.push(fund),{action:'putFund',fund})) finishSavedDialog('fundDialog','Funds recorded','A little coming in, accounted for.'); else $('fundError').textContent='This browser could not save the funds. Check that browser storage is available.';
+  });
+  async function deleteFund(id) {
+    const fund=getData().funds.find(f=>f.id===id);if(!fund)return;
+    if (!await ask('Remove these funds?',`Delete ${fund.description} (${rm(fund.amount)})?${!isDemo&&sync?' This also removes it from your Sheet.':''}`,'Delete funds',true))return;
+    const snapshot=clone(fund); const mode=isDemo;
+    commit(data=>{data.funds=data.funds.filter(f=>f.id!==id);},{action:'delFund',id},'Funds removed.',()=>{if(isDemo!==mode){notify('Return to the same tracker to undo this change.');return;}commit(data=>data.funds.push(snapshot),{action:'putFund',fund:snapshot},'Funds restored.');});
+  }
+
+  // Backups remain compatible with the original entries/funds data model.
+  function download(name,text,type) {
+    const url=URL.createObjectURL(new Blob([text],{type})); const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }
+  const stamp=()=>`${new Date().getFullYear()}-${pad(new Date().getMonth()+1)}-${pad(new Date().getDate())}`;
+  $('exportJson').addEventListener('click',()=>{
+    const {defaultBudget,budgets}=getPrefs();
+    download(`kakibudget-${isDemo?'sample-':''}backup-${stamp()}.json`,JSON.stringify({app:'kakibudget',version:2,exported:new Date().toISOString(),sample:isDemo,...getData(),preferences:{defaultBudget,budgets}},null,2),'application/json');
+    notify(isDemo?'Sample backup downloaded. Real data is unchanged.':'Your backup is on its way to Downloads.');
+  });
+  $('exportCsv').addEventListener('click',()=>{
+    // Prefix formula-like text cells to prevent spreadsheet formula injection.
+    const textCell=value=>{let s=String(value??'');if(/^[\s]*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+    const headers=['Date','Category','Description','Amount (RM)','Note'].map(textCell).join(',');
+    const rows=[...getData().entries].sort((a,b)=>a.date.localeCompare(b.date)).map(e=>[textCell(e.date),textCell(e.category),textCell(e.description),e.amount.toFixed(2),textCell(e.note)].join(','));
+    download(`kakibudget-${isDemo?'sample-':''}${stamp()}.csv`,'\uFEFF'+[headers,...rows].join('\r\n'),'text/csv;charset=utf-8');notify('Spreadsheet exported.');
+  });
+  $('importButton').addEventListener('click',()=>$('importJson').click());
+  $('importJson').addEventListener('change',async event=>{
+    const file=event.target.files[0];event.target.value='';if(!file)return;
     try {
-      const incoming = normalise(JSON.parse(await file.text()));
-      const msg = data.entries.length
-        ? `Replace your current ${data.entries.length} expenses with ${incoming.entries.length} from "${file.name}"?` +
-          (sync ? '\n\nThis also replaces everything in your Google Sheet.' : '') +
-          '\n\nTip: press Back up first if you want to keep the current data.'
-        : `Load ${incoming.entries.length} expenses from "${file.name}"?`;
-      if (!confirm(msg)) return;
-      data = incoming; save(); resetForm(); render();
-      queueOp({ action: 'replace', entries: data.entries, funds: data.funds });
-    } catch (err) { alert('Could not import that file: ' + err.message); }
+      if(file.size>20*1024*1024)throw new Error('This backup is larger than 20 MB. Split or reduce it before importing.');
+      const raw=JSON.parse(await file.text());const incoming=cleanData(raw);
+      const existing=realData.entries.length+realData.funds.length;
+      const message=`Import ${incoming.entries.length} expenses and ${incoming.funds.length} funds from "${file.name}"?`+(existing?'\n\nThis replaces your real tracker data. Download a backup first to keep a copy.':'\n\nThis will open your real tracker, not the sample playground.')+(sync?'\n\nIt also replaces expenses and funds in your connected Google Sheet.':'')+(raw.sample?'\n\nThis file is marked as sample data.':'');
+      if(!await ask('Bring your story along.',message,'Import backup',existing>0||Boolean(sync)))return;
+      const nextPrefs=raw.preferences?{...prefs,...cleanPrefs({...raw.preferences,started:true,hideAmounts:prefs.hideAmounts})}:{...prefs,started:true};
+      // Write data first. Preferences are optional; an older backup still imports perfectly.
+      localStorage.setItem(STORAGE_KEY,JSON.stringify(incoming));
+      realData=incoming;isDemo=false;
+      try{localStorage.setItem(PREFS_KEY,JSON.stringify(nextPrefs));prefs=nextPrefs;}catch(err){notify('Data imported, but budget settings could not be saved.',null,true);}
+      if(sync)queueOperation({action:'replace',entries:realData.entries,funds:realData.funds});
+      selected=currentMonth;activityScope='all';$('search').value='';$('categoryFilter').value='';activityLimit=40;navigate('activity');render();notify('Your story, right where it belongs. Backup imported.');
+    } catch(err) {notify('Could not import: '+err.message,null,true);}
   });
-  $('resetAll').addEventListener('click', () => {
-    const where = sync ? 'in this browser AND in your Google Sheet' : 'stored in this browser';
-    if (confirm(`Delete ALL expenses and funds ${where}? This cannot be undone unless you have a backup.`)) {
-      data = { entries: [], funds: [] }; save(); resetForm(); render();
-      queueOp({ action: 'replace', entries: [], funds: [] });
+  $('resetAll').addEventListener('click',async()=>{
+    if(isDemo){if(await ask('Reset the sample playground?','This resets only sample records and sample budgets. Your real data stays untouched.','Reset sample')){demoData=makeDemo();demoPrefs={defaultBudget:5000,budgets:{}};selected=currentMonth;render();notify('Sample playground reset.');}return;}
+    if(!await ask('Start a fresh page?',`This deletes all expenses, funds and budget settings stored in this browser.${sync?' Expenses and funds will also be deleted from your connected Google Sheet.':''}\n\nDownload a backup first. This cannot be undone without one.`,'Delete all data',true))return;
+    if(commit(data=>{data.entries=[];data.funds=[];},{action:'replace',entries:[],funds:[]},'A fresh page. Your tracker has been reset.')){
+      const next={...prefs,started:true,defaultBudget:null,budgets:{}};savePreferences(next);selected=currentMonth;navigate('home');render();
     }
   });
-
-  // ---------- Google Sheet settings dialog ----------
-  const dlg = $('syncDialog');
-  function openSync() {
-    $('sUrl').value = sync?.url || ''; $('sKey').value = sync?.key || '';
-    $('sChoice').hidden = true; $('sMsg').textContent = '';
-    $('sDisconnect').hidden = !sync; $('sSyncNow').hidden = !sync;
-    dlg.showModal();
+  function useRealTracker() {
+    isDemo=false;prefs.started=true;
+    try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){notify('Browser storage is blocked. Changes may not persist.',null,true);}
+    selected=currentMonth;activityScope='month';$('search').value='';$('categoryFilter').value='';chartSelected=null;
+    navigate('home');render();flush();
   }
-  $('syncBtn').addEventListener('click', openSync);
-  $('sClose').addEventListener('click', () => dlg.close());
-  $('sSyncNow').addEventListener('click', () => { flush(); dlg.close(); });
-  $('sDisconnect').addEventListener('click', () => {
-    if (!confirm('Stop syncing with the Google Sheet? Your data stays in this browser and in the sheet.')) return;
-    sync = null; queue = []; localStorage.removeItem(SYNC_KEY); saveQueue(); setSync(); dlg.close();
-  });
+  $('useReal').addEventListener('click',()=>{useRealTracker();notify(realData.entries.length?'Welcome back to your own story.':'A fresh page, just for you. Add your first expense.');});
+  $('exploreDemo').addEventListener('click',()=>{if(isDemo){useRealTracker();return;}isDemo=true;demoData=makeDemo();demoPrefs={defaultBudget:5000,budgets:{}};selected=currentMonth;chartSelected=null;activityScope='month';$('search').value='';$('categoryFilter').value='';navigate('home');render();notify('Sample playground. Your real data stays untouched.');});
 
-  let pending = null; // { conf, remote } while asking which copy to keep
-  $('syncForm').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const conf = { url: $('sUrl').value.trim(), key: $('sKey').value.trim() };
-    if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(conf.url)) { $('sMsg').textContent = 'The link should start with https://script.google.com/'; return; }
-    $('sMsg').textContent = 'Checking…';
-    try {
-      const remote = await api({ action: 'list' }, conf);
-      const n = remote.entries.length, local = data.entries.length;
-      if (n && local) {
-        pending = { conf, remote };
-        $('sChoiceText').textContent = `Connected. The Google Sheet has ${n} expenses and this browser has ${local}. Which copy should both use from now on?`;
-        $('sChoice').hidden = false; $('sMsg').textContent = '';
-        return;
+  // Existing Google Apps Script protocol: list / put / del / putFund / delFund / replace.
+  // All changes are local-first. Queue removal is guarded against concurrent replace operations.
+  function saveQueue() { try{localStorage.setItem(QUEUE_KEY,JSON.stringify(queue));return true;}catch(err){setSync('Changes saved locally; queue needs attention','warn','The browser could not persist the sync queue. Download a backup.');return false;} }
+  function queueOperation(operation) {
+    if(!sync||isDemo)return;
+    if(operation.action==='replace')queue=[];
+    queue.push(clone(operation));saveQueue();flush();
+  }
+  function setSync(text,kind,detail='') {syncText=text;syncKind=kind;syncDetail=detail;updateSyncLabels();}
+  function updateSyncLabels() {
+    $$('.storage-label').forEach(el=>{el.textContent=isDemo?'Sample playground':!sync?'Saved on this device':syncText;});
+    $$('.status-dot').forEach(el=>{el.className='status-dot'+(isDemo?' demo':syncKind==='warn'?' warn':syncKind==='busy'?' busy':'');});
+    $$('[data-action="sync"]').forEach(el=>{el.title=isDemo?'Sample data is never synced':syncDetail||syncText;});
+    $('settingsSyncLabel').textContent=isDemo?'Switch to your tracker before connecting.':sync?syncText:'Optional. Keep your devices in step.';
+    if($('syncDialog').open)$('syncStatus').textContent=sync?syncText+(syncDetail?' \u00b7 '+syncDetail:''):'Your data is saved on this device. Connect your existing KakiBudget Apps Script to sync expenses and funds.';
+  }
+  function validSyncURL(value) {try{const u=new URL(value);return u.protocol==='https:'&&['script.google.com','script.googleusercontent.com'].includes(u.hostname)&&!u.username&&!u.password&&!u.port;}catch(err){return false;}}
+  async function api(body,conf=sync) {
+    if(!conf||!validSyncURL(conf.url))throw new Error('Use a valid HTTPS Google Apps Script web app link.');
+    const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),20000);
+    try{
+      const res=await fetch(conf.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,key:conf.key}),signal:controller.signal,credentials:'omit'});
+      if(!res.ok)throw new Error(`The Sheet returned HTTP ${res.status}. Check your deployment.`);
+      let out;try{out=await res.json();}catch(err){throw new Error('That link did not return tracker data. Check your Apps Script deployment and access settings.');}
+      if(!out||out.ok!==true)throw new Error(out?.error||'The Sheet could not complete this request.');
+      if(!Array.isArray(out.entries))throw new Error('The Sheet response is missing its expenses list.');
+      return out;
+    }catch(err){if(err.name==='AbortError')throw new Error('The connection timed out. Your local changes are still here.');throw err;}finally{clearTimeout(timer);}
+  }
+  function applyRemote(out) {
+    const {entries,funds,skipped}=normalise(out,true);const incoming={entries,funds};
+    localStorage.setItem(STORAGE_KEY,JSON.stringify(incoming));realData=incoming;
+    setSync(skipped.length?`Synced \u00b7 ${skipped.length} row${skipped.length===1?'':'s'} skipped`:'Synced with Sheets',skipped.length?'warn':'ok',skipped.join('; '));render();
+  }
+  async function flush() {
+    if(!sync||syncing||isDemo)return;
+    if(!navigator.onLine){setSync(queue.length?`${queue.length} change${queue.length===1?'':'s'} waiting`:'Offline \u00b7 saved locally','warn');return;}
+    const conf=sync;syncing=true;setSync('Syncing with Sheets','busy');
+    try{
+      for(;;){
+        let out=null;
+        while(queue.length){
+          const operation=queue[0];out=await api(operation,conf);
+          if(sync!==conf)return;
+          if(queue[0]===operation){queue.shift();saveQueue();}
+        }
+        if(!out)out=await api({action:'list'},conf);
+        if(sync!==conf)return;
+        if(queue.length)continue;
+        applyRemote(out);break;
       }
-      finishConnect(conf, n ? 'sheet' : 'browser', remote);
-    } catch (err) { $('sMsg').textContent = 'Could not connect: ' + err.message; }
-  });
-  $('sUseSheet').addEventListener('click', () => finishConnect(pending.conf, 'sheet', pending.remote));
-  $('sUseBrowser').addEventListener('click', () => {
-    if (confirm('Replace everything in the Google Sheet with the data in this browser?')) finishConnect(pending.conf, 'browser');
-  });
-  function finishConnect(conf, keep, remote) {
-    sync = conf; localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
-    queue = []; saveQueue(); pending = null; dlg.close();
-    if (keep === 'sheet') applyRemote(remote);
-    else queueOp({ action: 'replace', entries: data.entries, funds: data.funds });
+    }catch(err){if(sync===conf)setSync(queue.length?`${queue.length} change${queue.length===1?'':'s'} waiting`:'Sheet not reachable','warn',err.message);}
+    finally{syncing=false;if(sync&&sync!==conf&&!isDemo)queueMicrotask(flush);}
   }
+  async function openSync() {
+    if(isDemo){if(!await ask('Connect your own story?','Sample data is never synced. Switch to your real tracker before connecting your Google Sheet.','Use my tracker'))return;useRealTracker();}
+    $('sUrl').value=sync?.url||'';$('sKey').value=sync?.key||'';$('sChoice').hidden=true;$('sMsg').textContent='';pendingConnection=null;
+    $('sDisconnect').hidden=!sync;$('sSyncNow').hidden=!sync;$('sConnect').disabled=false;$('sConnect').innerHTML=icon('cloud')+(sync?'Update connection':'Connect my Sheet');
+    $('syncStatus').textContent=sync?syncText+(syncDetail?' \u00b7 '+syncDetail:''):'Your data is saved on this device. Connect your existing KakiBudget Apps Script to sync expenses and funds.';
+    openDialog('syncDialog');
+  }
+  $('syncForm').addEventListener('submit',async event=>{
+    event.preventDefault();if(isDemo)return;
+    const conf={url:$('sUrl').value.trim(),key:$('sKey').value.trim()};
+    if(!validSyncURL(conf.url)){$('sMsg').textContent='The link must be an HTTPS script.google.com or script.googleusercontent.com web app URL.';return;}
+    if(!conf.key){$('sMsg').textContent='Enter your Sheet secret key.';return;}
+    const attempt=++connectionAttempt;$('sMsg').textContent='Checking your connection...';$('sConnect').disabled=true;$('sChoice').hidden=true;pendingConnection=null;
+    try{
+      const remote=await api({action:'list'},conf);if(attempt!==connectionAttempt||!$('syncDialog').open)return;
+      const checked=normalise(remote,true);const remoteCount=checked.entries.length+checked.funds.length;const localCount=realData.entries.length+realData.funds.length;
+      if(remoteCount&&localCount){pendingConnection={conf,remote};$('sChoiceText').textContent=`Your Sheet has ${checked.entries.length} expenses and ${checked.funds.length} funds; this browser has ${realData.entries.length} expenses and ${realData.funds.length} funds. Choose one complete copy for both. The other copy will be replaced. Download a backup first if needed.`;$('sChoice').hidden=false;$('sMsg').textContent='';}
+      else finishConnect(conf,remoteCount?'sheet':'browser',remote);
+    }catch(err){if(attempt===connectionAttempt)$('sMsg').textContent='Could not connect: '+err.message;}
+    finally{if(attempt===connectionAttempt)$('sConnect').disabled=false;}
+  });
+  function finishConnect(conf,keep,remote) {
+    try{
+      if(keep==='sheet'){
+        const {entries,funds}=normalise(remote,true);
+        localStorage.setItem(STORAGE_KEY,JSON.stringify({entries,funds}));
+      }
+      localStorage.setItem(SYNC_KEY,JSON.stringify(conf));sync=conf;queue=[];saveQueue();pendingConnection=null;
+      closeDialog('syncDialog');
+      if(keep==='sheet')applyRemote(remote);
+      else queueOperation({action:'replace',entries:realData.entries,funds:realData.funds});
+      notify('Your Sheet is connected. Budgets remain on this device.');
+    }catch(err){$('sMsg').textContent='Could not save this connection: '+err.message;}
+  }
+  $('sUseSheet').addEventListener('click',async()=>{const pending=pendingConnection;if(!pending)return;if(await ask('Use the Sheet copy?','This replaces this browser\'s expenses and funds with the Google Sheet copy. Local budgets are kept.','Use Sheet data',true))finishConnect(pending.conf,'sheet',pending.remote);});
+  $('sUseBrowser').addEventListener('click',async()=>{const pending=pendingConnection;if(!pending)return;if(await ask('Use this browser copy?','This replaces all expenses and funds in your Google Sheet with the copy on this device.','Replace Sheet data',true))finishConnect(pending.conf,'browser');});
+  $('sSyncNow').addEventListener('click',()=>{closeDialog('syncDialog');flush();});
+  $('sDisconnect').addEventListener('click',async()=>{
+    if(!await ask('Keep things on this device?','Disconnecting stops sync. Both copies stay where they are. Any unsent changes remain in this browser but will no longer be queued.','Disconnect'))return;
+    try{localStorage.removeItem(SYNC_KEY);localStorage.removeItem(QUEUE_KEY);sync=null;queue=[];setSync('Saved on this device','local');closeDialog('syncDialog');render();notify('Disconnected. Your local records are still here.');}catch(err){$('sMsg').textContent='Could not update browser storage.';}
+  });
+  ['sUrl','sKey'].forEach(id=>$(id).addEventListener('input',()=>{pendingConnection=null;$('sChoice').hidden=true;connectionAttempt++;$('sConnect').disabled=false;}));
 
-  // Pull the sheet's latest when the page opens, comes back into view, or the network returns.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flush(); });
-  window.addEventListener('online', flush);
+  // One delegated interaction layer keeps the generated lists simple and accessible.
+  document.addEventListener('click',event=>{
+    const button=event.target.closest('button');if(!button)return;
+    if(button.dataset.action){
+      const action=button.dataset.action;
+      if(action==='add')openEntry();else if(action==='budget')openBudget();else if(action==='fund')openFund();else if(action==='sync')openSync();
+      else if(action==='clearFilters'){$('search').value='';$('categoryFilter').value='';renderActivity();}
+    }
+    else if(button.dataset.edit)openEntry(button.dataset.edit);
+    else if(button.dataset.deleteFund)deleteFund(button.dataset.deleteFund);
+    else if(button.dataset.category){$('fCategory').value=button.dataset.category;updateQuickCategories();}
+    else if(button.dataset.entryType)setEntryType(button.dataset.entryType);
+    else if(button.dataset.chart){chartMode=button.dataset.chart;chartSelected=null;renderChart(monthEntries());}
+    else if(button.dataset.chartKey){
+      if(prefs.hideAmounts)return;
+      const key=button.dataset.chartKey;
+      if(chartMode==='monthly'){selected=key;chartSelected=key;render();}
+      else{chartSelected=key;renderChart(monthEntries());document.querySelector(`[data-chart-key="${key}"]`)?.focus({preventScroll:true});}
+    }
+    else if(button.dataset.scope){activityScope=button.dataset.scope;activityLimit=40;renderActivity();}
+    else if(button.classList.contains('close-dialog'))closeDialog(button.closest('dialog').id);
+  });
+  $$('dialog').forEach(dialog=>{
+    const title=dialog.querySelector('h2');if(title&&!title.id)title.id=dialog.id+'Title';if(title)dialog.setAttribute('aria-labelledby',title.id);
+    let startedOutside=false;
+    dialog.addEventListener('pointerdown',event=>{const rect=dialog.getBoundingClientRect();startedOutside=event.target===dialog&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom);});
+    dialog.addEventListener('click',event=>{if(startedOutside&&event.target===dialog){closeDialog(dialog.id);startedOutside=false;}});
+    dialog.addEventListener('cancel',event=>{event.preventDefault();closeDialog(dialog.id);});
+    dialog.addEventListener('close',()=>{
+      document.body.classList.toggle('entry-open',$('entryDialog').open);
+      document.body.classList.toggle('modal-open',Boolean(document.querySelector('dialog[open]')));
+      if(dialog.id==='confirmDialog'&&confirmResolver){const resolve=confirmResolver;confirmResolver=null;resolve(false);}
+      if(dialog.id==='syncDialog'){connectionAttempt++;pendingConnection=null;}
+    });
+  });
+  $('confirmAccept').addEventListener('click',()=>resolveAsk(true));$('confirmCancel').addEventListener('click',()=>resolveAsk(false));
+  $('deleteEntry').addEventListener('click',()=>deleteExpense($('editId').value));
+  $('datePrecision').addEventListener('change',event=>setDatePrecision(event.target.value));
+  $('fCategory').addEventListener('input',updateQuickCategories);
+  $('prevMonth').addEventListener('click',()=>goMonth(shiftMonth(selected,-1)));$('nextMonth').addEventListener('click',()=>goMonth(shiftMonth(selected,1)));$('thisMonth').addEventListener('click',()=>goMonth(currentMonth));$('monthPicker').addEventListener('change',event=>goMonth(event.target.value));
+  $('search').addEventListener('input',()=>{activityLimit=40;renderActivity();});$('categoryFilter').addEventListener('change',()=>{activityLimit=40;renderActivity();});$('sortOrder').addEventListener('change',()=>{activityLimit=40;renderActivity();});
+  $('showMore').addEventListener('click',()=>{activityLimit+=40;renderActivity();});
+  $('privacyToggle').addEventListener('click',()=>{prefs.hideAmounts=!prefs.hideAmounts;motion.stopNumbers();try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){/* Screen-only preference still works. */}renderHeader();renderChart(monthEntries());});
+  $('motionToggle').addEventListener('click',()=>{
+    prefs.reduceMotion=!prefs.reduceMotion;
+    try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){notify('Motion setting changed for this visit. Browser settings could not be saved.');}
+    motion.syncPreference();renderSettings();
+  });
+  $('toastClose').addEventListener('click',()=>{$('toast').hidden=true;undoAction=null;clearTimeout(toastTimer);});
+  $('toastUndo').addEventListener('click',()=>{const action=undoAction;undoAction=null;$('toast').hidden=true;clearTimeout(toastTimer);action?.();});
+  window.addEventListener('hashchange',()=>{setView(location.hash.slice(1));if(focusSearchOnRoute){focusSearchOnRoute=false;$('search').focus();}});
+  window.addEventListener('online',flush);window.addEventListener('offline',()=>{if(sync)setSync(queue.length?`${queue.length} changes waiting`:'Offline \u00b7 saved locally','warn');});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')flush();});
+  window.addEventListener('storage',event=>{
+    if(event.key===STORAGE_KEY&&event.newValue){try{realData=cleanData(JSON.parse(event.newValue));if(!isDemo)render();}catch(err){notify('Another tab saved data this tab could not read.',null,true);}}
+    if(event.key===PREFS_KEY&&event.newValue){try{prefs=cleanPrefs(JSON.parse(event.newValue));motion.syncPreference();render();}catch(err){notify('Another tab saved settings that could not be read.');}}
+    if(event.key===SYNC_KEY){sync=readStorage(SYNC_KEY,null);queue=readStorage(QUEUE_KEY,[]);setSync(sync?'Connection ready':'Saved on this device',sync?'idle':'local');}
+    if(event.key===QUEUE_KEY){queue=readStorage(QUEUE_KEY,[]);}
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName))return;
+    if(event.key==='n'||event.key==='N'){event.preventDefault();openEntry();}
+    if(event.key==='/'){event.preventDefault();if(view!=='activity'){focusSearchOnRoute=true;navigate('activity');}else $('search').focus();}
+  });
 
-  resetForm();
   render();
-  setSync('Connecting…', 'busy');
-  flush();
+  if(storageIssue)notify(storageIssue,null,true);
+  if(sync&&!isDemo)flush();
 })();

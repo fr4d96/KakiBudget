@@ -3,3 +3,5 @@ my-data/
 *.json
 .DS_Store
 .claude/
+tests/screenshots/
+tests/results/
