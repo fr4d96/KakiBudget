@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KakiBudget</title>
+  <meta name="description" content="KakiBudget: household spending tracker">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>KakiBudget</h1>
+    <nav class="month-nav" aria-label="Month">
+      <button id="prevMonth" class="icon-btn" aria-label="Previous month">‹</button>
+      <input id="monthPicker" type="month" aria-label="Choose month">
+      <button id="nextMonth" class="icon-btn" aria-label="Next month">›</button>
+      <button id="thisMonth" class="ghost-btn">This month</button>
+    </nav>
+    <div class="data-actions">
+      <button id="syncBtn" class="ghost-btn sync-off">☁ Connect Google Sheet</button>
+      <button id="exportJson" class="ghost-btn">Back up</button>
+      <label class="ghost-btn file-btn">Import<input id="importJson" type="file" accept=".json,application/json" hidden></label>
+      <button id="exportCsv" class="ghost-btn">CSV</button>
+      <button id="resetAll" class="ghost-btn danger-text">Reset</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="emptyBanner" class="banner" hidden>
+      <strong>No data yet.</strong> Add your first expense below, connect your Google Sheet, or use <em>Import</em> to load a backup file
+      (for example <code>my-data/house-spending-data.json</code>).
+    </div>
+
+    <section class="cards" aria-label="Summary">
+      <article class="card hero">
+        <span class="label" id="lblMonth">This month</span>
+        <span class="value" id="sumMonth">RM 0.00</span>
+        <span class="sub" id="sumMonthDelta"></span>
+      </article>
+      <article class="card">
+        <span class="label" id="lblYear">This year</span>
+        <span class="value" id="sumYear">RM 0.00</span>
+        <span class="sub" id="sumYearSub"></span>
+      </article>
+      <article class="card">
+        <span class="label">All-time total</span>
+        <span class="value" id="sumAll">RM 0.00</span>
+        <span class="sub" id="sumAllSub"></span>
+      </article>
+      <article class="card">
+        <span class="label">Monthly average</span>
+        <span class="value" id="sumAvg">RM 0.00</span>
+        <span class="sub" id="sumAvgSub"></span>
+      </article>
+    </section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <h2 id="entriesTitle">Expenses this month</h2>
+        <form id="entryForm" class="entry-form" autocomplete="off">
+          <input type="hidden" id="editId">
+          <label>Date<input id="fDate" type="date"></label>
+          <label>Category<input id="fCategory" list="categoryList" required placeholder="e.g. Grocery"></label>
+          <label class="wide">Description<input id="fDesc" placeholder="Optional"></label>
+          <label>Amount (RM)<input id="fAmount" type="number" step="0.01" min="0" required inputmode="decimal"></label>
+          <label class="wide">Note<input id="fNote" placeholder="Optional"></label>
+          <div class="form-actions">
+            <button type="submit" id="saveBtn" class="primary-btn">Add expense</button>
+            <button type="button" id="cancelEdit" class="ghost-btn" hidden>Cancel</button>
+            <span id="dateHint" class="hint"></span>
+          </div>
+          <datalist id="categoryList"></datalist>
+        </form>
+        <div class="table-wrap">
+          <table class="entries">
+            <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th></th></tr></thead>
+            <tbody id="monthRows"></tbody>
+            <tfoot><tr><td colspan="3">Total</td><td class="num" id="monthFoot">RM 0.00</td><td></td></tr></tfoot>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2 id="catTitle">By category</h2>
+        <div id="monthCats" class="bars"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Last 12 months</h2>
+      <div id="trend" class="trend" role="img" aria-label="Monthly spending, last 12 months"></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <h2>Totals by year</h2>
+        <table class="entries compact">
+          <thead><tr><th>Year</th><th class="num">Months</th><th class="num">Avg / month</th><th class="num">Total</th></tr></thead>
+          <tbody id="yearRows"></tbody>
+          <tfoot><tr><td colspan="3">All time</td><td class="num" id="yearFoot">RM 0.00</td></tr></tfoot>
+        </table>
+
+        <h2 class="mt">Funds received</h2>
+        <form id="fundForm" class="fund-form" autocomplete="off">
+          <input id="fundDesc" required placeholder="e.g. Sell gold">
+          <input id="fundAmount" type="number" step="0.01" min="0" required placeholder="RM">
+          <button class="primary-btn" type="submit">Add</button>
+        </form>
+        <ul id="fundList" class="fund-list"></ul>
+        <p class="fund-total">Total funds <strong id="fundTotal">RM 0.00</strong></p>
+      </div>
+
+      <div class="panel">
+        <h2>All-time by category</h2>
+        <div id="allCats" class="bars"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>All expenses</h2>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Search description, note or category">
+        <select id="catFilter"><option value="">All categories</option></select>
+        <span id="searchSum" class="hint"></span>
+      </div>
+      <div class="table-wrap tall">
+        <table class="entries">
+          <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="num">Amount</th><th></th></tr></thead>
+          <tbody id="allRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <p class="footnote">Your data is saved in this browser and, once connected, in your Google Sheet. <strong>Back up</strong> saves a copy as a file.</p>
+  </main>
+
+  <dialog id="syncDialog">
+    <form id="syncForm" class="sync-form" autocomplete="off">
+      <h2>Google Sheet sync</h2>
+      <p class="hint" id="syncStatus"></p>
+      <label>Web app link<input id="sUrl" type="url" required placeholder="https://script.google.com/macros/s/…/exec"></label>
+      <label>Secret key<input id="sKey" type="password" required placeholder="From the sheet: KakiBudget → Show secret key"></label>
+      <p class="hint">The link and key are saved only in this browser, never in the website's code. Setup steps are in README.md.</p>
+      <div id="sChoice" class="choice" hidden>
+        <p id="sChoiceText"></p>
+        <button type="button" id="sUseSheet" class="primary-btn">Use the Google Sheet's data</button>
+        <button type="button" id="sUseBrowser" class="ghost-btn">Upload this browser's data to the sheet</button>
+      </div>
+      <p id="sMsg" class="msg"></p>
+      <div class="form-actions">
+        <button type="submit" class="primary-btn">Connect</button>
+        <button type="button" id="sSyncNow" class="ghost-btn">Sync now</button>
+        <button type="button" id="sDisconnect" class="ghost-btn danger-text">Disconnect</button>
+        <button type="button" id="sClose" class="ghost-btn">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
