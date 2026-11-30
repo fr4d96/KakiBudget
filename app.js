@@ -11,7 +11,6 @@
   const QUEUE_KEY = 'house-spending-tracker.queue';
   const PREFS_KEY = 'kakibudget.preferences.v2';
   const QR_KEY = 'kakibudget.qr.v1';
-  const QR_SAVED_KEY = 'kakibudget.qr.saved.v1';
   const DEFAULT_CATEGORIES = ['Electricity', 'Water', 'Internet (Unifi)', 'Astro', 'Coway', 'Phone (Hotlink)', 'Grocery', 'Food ordering', '\u5bb6\u7528', 'Supplements', 'Medical', 'Transport', 'Other'];
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const $ = id => document.getElementById(id);
@@ -836,29 +835,13 @@
 
   // Payment QR codes: label + image, stored in this browser (QR_KEY) and in JSON backups.
   let qrViewing=null; let qrPendingImage=null;
-  // Which codes this phone has already saved to its gallery. Device-only: never in backups or QR files.
-  // Keyed by a fingerprint of the image, so replacing a code's image asks to save the new one.
-  let qrSaved=readStorage(QR_SAVED_KEY,{}); if (!qrSaved || typeof qrSaved!=='object' || Array.isArray(qrSaved)) qrSaved={};
-  const isIOS=!/Android/i.test(navigator.userAgent) && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1));
-  function qrPrint(image) { let h=5381; for (let i=0;i<image.length;i++) h=((h*33)^image.charCodeAt(i))>>>0; return image.length.toString(36)+'-'+h.toString(36); }
-  const qrSavedAt=q=>qrSaved[q.id]?.print===qrPrint(q.image) ? qrSaved[q.id].at : null;
-  function markQrSaved(q) {
-    qrSaved={...qrSaved,[q.id]:{print:qrPrint(q.image),at:new Date().toISOString()}};
-    try { localStorage.setItem(QR_SAVED_KEY,JSON.stringify(qrSaved)); } catch (err) { /* The reminder is a convenience only. */ }
-    renderQr(); updateQrView();
-  }
+  // Earlier versions remembered which codes were saved on this phone; that record is no longer used.
+  try { localStorage.removeItem('kakibudget.qr.saved.v1'); } catch (err) { /* nothing to tidy */ }
   function updateQrView() {
-    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
-    const at=qrSavedAt(q); const share=canShareFiles();
-    // iPhone downloads land in Files, not Photos; the share sheet's "Save Image" is the route to Photos.
-    const viaShare=isIOS && share;
-    $('qrSavedNote').hidden=!at;
-    if (at) $('qrSavedText').textContent=`Saved ${dateLabel(at.slice(0,10),at.slice(0,4)!==today.slice(0,4))}. No need to save it again.`;
-    $('qrHint').textContent=at ? 'In your bank app, choose Scan → gallery (or "upload QR") and pick this image.' : viaShare ? 'Tap Save to Photos, then choose "Save Image". Do it once; your bank app can pick it from Photos every time.' : 'Save it once. Your bank app can pick it from your gallery every time you pay.';
-    $('qrOpenPhotos').hidden=!(at && isIOS);
-    $('qrSave').hidden=!!at; $('qrSaveAgain').hidden=!at;
-    $('qrShare').hidden=!share || viaShare;
+    // The share sheet lets her send the image straight to Touch 'n Go (or save it); a download is the fallback.
+    $('qrHint').textContent=canShareFiles() ? 'Tap Save Image, then choose Touch ’n Go (or your bank app) to pay straight away, or Save Image to keep it.' : 'Save it, then choose it with your bank app’s "scan from gallery" option.';
   }
+
   function saveQrCodes(next) {
     try { localStorage.setItem(QR_KEY,JSON.stringify(next)); qrCodes=next; return true; }
     catch (err) { return false; }
@@ -869,7 +852,7 @@
     const tone=id=>PALETTE[[...id].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7)%(PALETTE.length-1)];
     const tiles=qrCodes.map(q=>{const t=tone(q.id);return `<button class="pay-tile" data-qr-open="${esc(q.id)}" style="${categoryCSS(t)}" aria-label="Show QR code for ${esc(q.label)}"><span class="pay-avatar">${esc(initials(q.label))}</span><span class="pay-text"><strong>${esc(q.label)}</strong><small>${esc(q.note||'Scan to pay')}</small></span><span class="pay-glyph">${icon('qr')}</span></button>`;}).join('');
     $('quickPay').innerHTML=tiles+`<button class="pay-tile pay-tile-add" data-action="addQr" aria-label="Add a payment QR code"><span class="pay-avatar">${icon('plus')}</span><span class="pay-text"><strong>${qrCodes.length?'Add a seller':'Add your first QR'}</strong><small>From your photos</small></span></button>`;
-    $('qrGrid').innerHTML=qrCodes.length ? qrCodes.map(q=>`<div class="qr-card"><button class="qr-card-main" data-qr-open="${esc(q.id)}" aria-label="Show QR code for ${esc(q.label)}"><span class="qr-thumb"><img src="${esc(q.image)}" alt=""></span><strong>${esc(q.label)}</strong>${q.note?`<small>${esc(q.note)}</small>`:''}${qrSavedAt(q)?`<span class="qr-saved-badge">${icon('check')}On this phone</span>`:''}</button><button class="icon-button qr-card-edit" data-qr-edit="${esc(q.id)}" aria-label="Edit ${esc(q.label)}">${icon('edit')}</button></div>`).join('')
+    $('qrGrid').innerHTML=qrCodes.length ? qrCodes.map(q=>`<div class="qr-card"><button class="qr-card-main" data-qr-open="${esc(q.id)}" aria-label="Show QR code for ${esc(q.label)}"><span class="qr-thumb"><img src="${esc(q.image)}" alt=""></span><strong>${esc(q.label)}</strong>${q.note?`<small>${esc(q.note)}</small>`:''}</button><button class="icon-button qr-card-edit" data-qr-edit="${esc(q.id)}" aria-label="Edit ${esc(q.label)}">${icon('edit')}</button></div>`).join('')
       : emptyState('No QR codes yet.','Add the DuitNow or Touch ’n Go QR codes you pay most often. They will be one tap away.');
     $('qrSettingLabel').textContent=qrCodes.length ? `${qrCodes.length} saved · one tap away` : 'Your sellers’ DuitNow & TNG codes, one tap away';
   }
@@ -881,7 +864,7 @@
     $('qrViewImage').src=q.image; $('qrViewImage').alt=`Payment QR code for ${q.label}`;
     updateQrView();
     if ($('payDialog').open) await closeDialog('payDialog');
-    openDialog('qrViewDialog'); ($('qrSave').hidden ? $('qrViewDialog').querySelector('.close-dialog') : $('qrSave')).focus({preventScroll:true});
+    openDialog('qrViewDialog'); $('qrSave').focus({preventScroll:true});
   }
   async function openQrForm(id=null) {
     const q=id ? qrCodes.find(c=>c.id===id) : null; if (id && !q) return;
@@ -932,7 +915,6 @@
     const snapshot=qrCodes[index];
     if (!await ask('Remove this QR code?',`Delete the QR code for ${snapshot.label}? This only removes it from KakiBudget.`,'Delete QR code',true)) return;
     if (!saveQrCodes(qrCodes.filter(c=>c.id!==id))) { notify('Could not update browser storage.'); return; }
-    if (qrSaved[id]) { const {[id]:_,...rest}=qrSaved; qrSaved=rest; try { localStorage.setItem(QR_SAVED_KEY,JSON.stringify(qrSaved)); } catch (err) { /* convenience only */ } }
     await closeDialog('qrFormDialog'); renderQr();
     notify('QR code removed.',()=>{ if (!qrCodes.some(c=>c.id===snapshot.id)) { const next=[...qrCodes]; next.splice(Math.min(index,next.length),0,snapshot); if (saveQrCodes(next)) { renderQr(); notify('QR code restored.'); } } });
   });
@@ -945,22 +927,15 @@
   function canShareFiles() { try { return !!navigator.canShare && navigator.canShare({files:[new File([''],'qr.jpg',{type:'image/jpeg'})]}); } catch (err) { return false; } }
   async function saveQrToPhone() {
     const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
-    if (isIOS && canShareFiles()) {
-      try { await navigator.share({files:[qrFile(q)]}); markQrSaved(q); notify('Saved. Next time, pick it from Photos in your bank app.'); }
-      catch (err) { if (err.name!=='AbortError') notify('Could not open the share sheet. Press and hold the QR image, then choose Save to Photos.'); }
+    if (canShareFiles()) {
+      try { await navigator.share({files:[qrFile(q)]}); }
+      catch (err) { if (err.name!=='AbortError') notify('Could not open the share sheet. Press and hold the QR image to save it instead.'); }
       return;
     }
     const file=qrFile(q); const url=URL.createObjectURL(file); const a=document.createElement('a'); a.href=url; a.download=file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
-    markQrSaved(q); notify('Saved to your gallery. Next time, just pick it from there in your bank app.');
+    notify('QR image saved. Open your bank app and choose it from your gallery.');
   }
   $('qrSave').addEventListener('click',saveQrToPhone);
-  $('qrSaveAgain').addEventListener('click',saveQrToPhone);
-  // Web pages cannot open a specific photo. On iPhone, the Photos app's own link opens Photos itself.
-  $('qrOpenPhotos').addEventListener('click',()=>{ location.href='photos-redirect://'; });
-  $('qrShare').addEventListener('click',async()=>{
-    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
-    try { await navigator.share({files:[qrFile(q)],title:q.label}); } catch (err) { if (err.name!=='AbortError') notify('Sharing is not available here. Use Save to Photos instead.'); }
-  });
   $('qrEdit').addEventListener('click',()=>openQrForm(qrViewing));
   $('qrLog').addEventListener('click',async()=>{
     const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
