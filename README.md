@@ -95,3 +95,10 @@ Chrome for Testing is in the Playwright cache; otherwise set `CHROME_PATH`). The
 
 Each web address has its own browser storage. After switching to the new domain, connect the Google Sheet
 again (or Import a backup) on each device.
+
+## Releasing
+
+Before each push to `main`, bump the version in **both** places: `APP_VERSION` near the top of `app.js`,
+and in `index.html` (the `kakibudget-version` meta tag and the `?v=` on `app.js` and `style.css`).
+The host caches `app.js` for hours but the page for minutes; without a new version a phone can load the new page
+with old code and show a blank, unresponsive app. `node tests/run.mjs release` checks the versions match.

@@ -6,6 +6,16 @@
 (() => {
   'use strict';
 
+  // Release version. Must match index.html (meta tag and the ?v= on app.js / style.css); tests check this.
+  // The host caches app.js for hours but the page for minutes, so a phone can pair a new page with old code.
+  // Versioned URLs stop that; if it still happens (an old page loading new code), refresh the page once.
+  const APP_VERSION = '2026.11.30-3';
+  if (document.querySelector('meta[name="kakibudget-version"]')?.content !== APP_VERSION) {
+    let tried = false;
+    try { tried = sessionStorage.getItem('kakibudget.versionReload') === APP_VERSION; sessionStorage.setItem('kakibudget.versionReload', APP_VERSION); } catch (err) { tried = true; }
+    if (!tried) { fetch(location.pathname, {cache: 'reload', credentials: 'same-origin'}).catch(() => {}).finally(() => location.reload()); return; }
+  }
+
   const STORAGE_KEY = 'house-spending-tracker.v1';
   const SYNC_KEY = 'house-spending-tracker.sync';
   const QUEUE_KEY = 'house-spending-tracker.queue';

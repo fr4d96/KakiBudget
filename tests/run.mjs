@@ -148,6 +148,16 @@ const sheetMock = (entries = [], funds = [], opts = {}) => `
 
 // ---------- suites ----------
 const suites = {
+  // The host caches app.js for hours and the page for minutes; mismatched versions blank the app on phones.
+  async release() {
+    const { readFileSync } = await import('node:fs');
+    const html = readFileSync(join(ROOT, 'index.html'), 'utf8'), js = readFileSync(join(ROOT, 'app.js'), 'utf8');
+    const v = js.match(/const APP_VERSION = '([^']+)'/)?.[1];
+    check(v, 'app.js declares APP_VERSION');
+    check(html.includes(`<meta name="kakibudget-version" content="${v}">`), 'index.html version meta matches APP_VERSION');
+    check(html.includes(`src="app.js?v=${v}"`), 'app.js URL carries the release version');
+    check(html.includes(`href="style.css?v=${v}"`), 'style.css URL carries the release version');
+  },
   async flows(b, origin) {
     const p = await Page.open(b, origin);
     const start = Number(await amount(p));
