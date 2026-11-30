@@ -4500,3 +4500,344 @@ body.entry-open .nav-add-circle svg { rotate: 45deg; }
   .tap-ripple-host, .save-spark, .motion-number { display: none !important; }
   .motion-value { opacity: 1 !important; }
 }
+
+/* Payment QR codes */
+.topbar .pay-top {
+  width:33px;
+  height:36px;
+  color:var(--forest)
+}
+.topbar .pay-top svg {
+  width:18px;
+  height:18px
+}
+.sidebar-pay {
+  margin-top:8px;
+  font-size:10px;
+  min-height:38px;
+  border-radius:10px;
+  gap:7px;
+  padding:9px 12px
+}
+.sidebar-pay svg {
+  width:15px;
+  height:15px
+}
+.pay-panel {
+  padding:16px 0 16px 16px;
+  margin-bottom:16px
+}
+.pay-panel-head {
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:12px;
+  padding-right:16px;
+  margin-bottom:12px
+}
+.pay-panel-head h2 {
+  font-size:15px;
+  font-weight:600;
+  letter-spacing:-.3px
+}
+.pay-panel-head p {
+  font-size:10px;
+  color:var(--muted);
+  margin-top:2px
+}
+.pay-tiles {
+  display:flex;
+  gap:10px;
+  overflow-x:auto;
+  scroll-snap-type:x mandatory;
+  scroll-padding-left:16px;
+  scrollbar-width:none;
+  padding:2px 16px 2px 0;
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);
+  mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)
+}
+.pay-tiles::-webkit-scrollbar {
+  display:none
+}
+.pay-tile {
+  position:relative;
+  flex:0 0 auto;
+  width:158px;
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:12px;
+  padding:13px;
+  border-radius:18px;
+  background:var(--cat-bg,#f4f6ef);
+  text-align:left;
+  scroll-snap-align:start;
+  transition:transform .2s var(--ease),box-shadow .2s
+}
+.pay-tile:hover {
+  box-shadow:0 6px 18px #273d3012
+}
+.pay-tile:active {
+  transform:scale(.97)
+}
+.pay-avatar {
+  display:grid;
+  place-items:center;
+  width:38px;
+  height:38px;
+  border-radius:12px;
+  background:var(--cat-color,#7d9467);
+  color:#fff;
+  font-size:13px;
+  font-weight:650;
+  letter-spacing:.3px
+}
+.pay-avatar svg {
+  width:18px;
+  height:18px
+}
+.pay-text {
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  width:100%
+}
+.pay-text strong {
+  font-size:12px;
+  font-weight:600;
+  color:var(--ink);
+  line-height:1.35;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.pay-text small {
+  font-size:10px;
+  color:var(--cat-color,var(--muted));
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.pay-glyph {
+  position:absolute;
+  top:13px;
+  right:13px;
+  color:var(--cat-color);
+  opacity:.55
+}
+.pay-glyph svg {
+  width:17px;
+  height:17px
+}
+.pay-tile-add {
+  background:transparent;
+  border:1.5px dashed #d6dfcb
+}
+.pay-tile-add .pay-avatar {
+  background:#eef3e5;
+  color:#5e774a
+}
+.pay-tile-add small {
+  color:var(--muted)
+}
+@media(min-width:900px) {
+  .pay-panel {
+    padding:20px 0 20px 20px
+  }
+  .pay-panel-head {
+    padding-right:20px
+  }
+  .pay-tile {
+    width:190px
+  }
+}
+.qr-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(140px,1fr));
+  gap:12px;
+  margin-bottom:16px
+}
+.qr-card {
+  position:relative;
+  min-width:0
+}
+.qr-card-main {
+  width:100%;
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:4px;
+  padding:9px 9px 12px;
+  border-radius:18px;
+  border:1px solid var(--line);
+  background:var(--surface);
+  text-align:left;
+  transition:border-color .2s,transform .2s
+}
+.qr-card-main:hover {
+  border-color:#cfdcc0
+}
+.qr-thumb {
+  display:block;
+  aspect-ratio:1;
+  border-radius:12px;
+  overflow:hidden;
+  background:#fff;
+  margin-bottom:6px
+}
+.qr-thumb img {
+  width:100%;
+  height:100%;
+  object-fit:cover
+}
+.qr-card-main strong {
+  font-size:12px;
+  font-weight:600;
+  padding:0 3px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.qr-card-main small {
+  font-size:10px;
+  color:var(--muted);
+  padding:0 3px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.qr-card-edit {
+  position:absolute;
+  top:14px;
+  right:14px;
+  width:30px;
+  height:30px;
+  background:#ffffffe6;
+  border:1px solid var(--line)
+}
+.qr-card-edit svg {
+  width:14px;
+  height:14px
+}
+.qr-hint {
+  text-align:center;
+  margin-top:12px
+}
+.qr-stage {
+  display:flex;
+  justify-content:center;
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:20px;
+  padding:10px
+}
+.qr-stage img {
+  display:block;
+  max-width:100%;
+  max-height:min(62dvh,640px);
+  object-fit:contain;
+  border-radius:12px
+}
+.qr-actions {
+  display:flex;
+  gap:10px;
+  margin-top:12px
+}
+.qr-actions .button {
+  flex:1;
+  min-height:46px
+}
+.qr-picker {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  margin-top:8px
+}
+.qr-picker img {
+  width:72px;
+  height:72px;
+  object-fit:cover;
+  border-radius:12px;
+  border:1px solid var(--line);
+  background:#fff
+}
+.qr-picker .button {
+  flex:1;
+  min-height:44px
+}
+@media(min-width:900px) {
+  .topbar .pay-top {
+    display:none
+  }
+}
+@media print {
+  .pay-panel,.pay-top,.sidebar-pay {
+    display:none!important
+  }
+}
+
+/* Page greetings are removed visually; the h1 stays for screen readers and the tab title. */
+.page-heading-text {
+  position:absolute!important;
+  width:1px;
+  height:1px;
+  overflow:hidden;
+  clip:rect(0 0 0 0);
+  clip-path:inset(50%);
+  white-space:nowrap
+}
+.page-heading:has(> .period-tools[hidden]) {
+  margin:0
+}
+
+.qr-saved {
+  display:flex;
+  align-items:center;
+  gap:11px;
+  margin-top:12px;
+  padding:11px 13px;
+  border-radius:16px;
+  background:#e9f1dd;
+  color:#3f5d36
+}
+.qr-saved-icon {
+  display:grid;
+  place-items:center;
+  flex-shrink:0;
+  width:30px;
+  height:30px;
+  border-radius:50%;
+  background:#5f8a4f;
+  color:#fff
+}
+.qr-saved-icon svg {
+  width:16px;
+  height:16px
+}
+.qr-saved strong {
+  display:block;
+  font-size:12px;
+  font-weight:600
+}
+.qr-saved small {
+  display:block;
+  font-size:10px;
+  color:#5d7651
+}
+.qr-saved-badge {
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  margin:3px 3px 0;
+  font-size:9px;
+  font-weight:600;
+  color:#5f8a4f
+}
+.qr-saved-badge svg {
+  width:11px;
+  height:11px
+}
+#qrSaveAgain {
+  margin-top:2px;
+  padding:8px
+}

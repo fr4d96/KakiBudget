@@ -59,7 +59,12 @@ This keeps the same URL.
 - **App animations:** buttons, sheets, totals and charts move gently, and saving shows a short confirmation.
   Turn it off in **More → App animations**. Your device's "reduce motion" setting always wins.
   See [ANIMATIONS.md](ANIMATIONS.md).
-- **Keyboard:** `N` adds an expense, `/` searches, `Escape` closes a dialog.
+- **Payment QR codes:** tap the QR button (top bar), a chip in the **Pay** strip on Home, or open the site at
+  `#pay` (good for a home-screen bookmark). Add, label, edit and delete codes there; each code can be saved as an image
+  for your bank app's "scan from gallery", shared, or turned into a pre-filled *Food ordering* expense.
+  Codes stay in this browser (key `kakibudget.qr.v1`) and are included in JSON backups, never sent to the Sheet.
+  To copy them to another phone use **More → Send QR codes to another phone**, then **Import QR codes** there.
+- **Keyboard:** `N` adds an expense, `P` shows payment QR codes, `/` searches, `Escape` closes a dialog.
 - Saved on this device ≠ synced: the save confirmation means the record is stored in this browser;
   the sync status shows separately whether it has reached the Google Sheet.
 

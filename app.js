@@ -10,6 +10,8 @@
   const SYNC_KEY = 'house-spending-tracker.sync';
   const QUEUE_KEY = 'house-spending-tracker.queue';
   const PREFS_KEY = 'kakibudget.preferences.v2';
+  const QR_KEY = 'kakibudget.qr.v1';
+  const QR_SAVED_KEY = 'kakibudget.qr.saved.v1';
   const DEFAULT_CATEGORIES = ['Electricity', 'Water', 'Internet (Unifi)', 'Astro', 'Coway', 'Phone (Hotlink)', 'Grocery', 'Food ordering', '\u5bb6\u7528', 'Supplements', 'Medical', 'Transport', 'Other'];
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const $ = id => document.getElementById(id);
@@ -93,6 +95,8 @@
     target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
     eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
     eyeOff:'<path d="m3 3 18 18M10.5 5.1c.5-.1 1-.1 1.5-.1 6.5 0 10 7 10 7a19 19 0 0 1-4 4M6 6.5A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5-1.1M10 10a3 3 0 0 0 4 4"/>',
+    qr:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3ZM21 14v.01M14 21h.01M17 21h4v-4"/>',
+    share:'<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
     refresh:'<path d="M20 7V2m0 5h-5M4 17v5m0-5h5M5 8a8 8 0 0 1 13-3l2 2M4 17l2 2a8 8 0 0 0 13-3"/>'
   };
   const icon = (name, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] || PATHS.squares}</svg>`;
@@ -168,6 +172,14 @@
   let realData={entries:[],funds:[]};
   if (rawStored) { try { realData=cleanData(rawStored); } catch (err) { storageIssue='Saved data needs attention: '+err.message+' Import a valid backup before making changes.'; } }
   let prefs=cleanPrefs(readStorage(PREFS_KEY,{}));
+  // Payment QR codes are a device utility: kept apart from expenses, the same in sample mode, never synced.
+  function cleanQrCodes(raw) {
+    const list=Array.isArray(raw) ? raw : Array.isArray(raw?.qrCodes) ? raw.qrCodes : [];
+    const seen=new Set();
+    return list.filter(q=>q && typeof q==='object' && typeof q.image==='string' && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(q.image) && q.image.length<4e6 && String(q.label??'').trim())
+      .map(q=>{let id=String(q.id||uid()); if (seen.has(id)) id=uid(); seen.add(id); return {id,label:String(q.label).trim().slice(0,60),note:String(q.note??'').trim().slice(0,120),image:q.image};});
+  }
+  let qrCodes=cleanQrCodes(readStorage(QR_KEY,[]));
   let sync=readStorage(SYNC_KEY,null);
   if (!sync || typeof sync.url!=='string' || typeof sync.key!=='string') sync=null;
   let queue=readStorage(QUEUE_KEY,[]); if (!Array.isArray(queue)) queue=[];
@@ -535,7 +547,7 @@
     dialog.dataset.saved = 'true';
     if (button) { button.disabled = true; button.classList.add('is-saved'); }
     if (label) label.textContent = 'Saved';
-    const suffix = isDemo ? ' Sample only; your real data is untouched.' : '';
+    const suffix = isDemo && id !== 'qrFormDialog' ? ' Sample only; your real data is untouched.' : '';
     closeDialog(id).then(() => {
       if (button) { button.disabled = false; button.classList.remove('is-saved'); }
       if (label) label.textContent = previousLabel;
@@ -585,7 +597,7 @@
   function navigate(next) { if (location.hash==='#'+next) setView(next); else location.hash=next; }
   function goMonth(key) { if (key?.length===7 && validDate(key)) { selected=key; chartSelected=null; activityLimit=40; render(); } }
   function render() {
-    renderHeader(); renderHome(); renderActivity(); renderPlan(); renderInsights(); renderSettings(); hydrateIcons(); motion.refresh();
+    renderHeader(); renderHome(); renderActivity(); renderPlan(); renderInsights(); renderSettings(); renderQr(); hydrateIcons(); motion.refresh();
   }
   function renderHeader() {
     const titles={
@@ -822,6 +834,162 @@
     commit(data=>{data.funds=data.funds.filter(f=>f.id!==id);},{action:'delFund',id},'Funds removed.',()=>{if(isDemo!==mode){notify('Return to the same tracker to undo this change.');return;}commit(data=>data.funds.push(snapshot),{action:'putFund',fund:snapshot},'Funds restored.');});
   }
 
+  // Payment QR codes: label + image, stored in this browser (QR_KEY) and in JSON backups.
+  let qrViewing=null; let qrPendingImage=null;
+  // Which codes this phone has already saved to its gallery. Device-only: never in backups or QR files.
+  // Keyed by a fingerprint of the image, so replacing a code's image asks to save the new one.
+  let qrSaved=readStorage(QR_SAVED_KEY,{}); if (!qrSaved || typeof qrSaved!=='object' || Array.isArray(qrSaved)) qrSaved={};
+  const isIOS=!/Android/i.test(navigator.userAgent) && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1));
+  function qrPrint(image) { let h=5381; for (let i=0;i<image.length;i++) h=((h*33)^image.charCodeAt(i))>>>0; return image.length.toString(36)+'-'+h.toString(36); }
+  const qrSavedAt=q=>qrSaved[q.id]?.print===qrPrint(q.image) ? qrSaved[q.id].at : null;
+  function markQrSaved(q) {
+    qrSaved={...qrSaved,[q.id]:{print:qrPrint(q.image),at:new Date().toISOString()}};
+    try { localStorage.setItem(QR_SAVED_KEY,JSON.stringify(qrSaved)); } catch (err) { /* The reminder is a convenience only. */ }
+    renderQr(); updateQrView();
+  }
+  function updateQrView() {
+    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
+    const at=qrSavedAt(q); const share=canShareFiles();
+    // iPhone downloads land in Files, not Photos; the share sheet's "Save Image" is the route to Photos.
+    const viaShare=isIOS && share;
+    $('qrSavedNote').hidden=!at;
+    if (at) $('qrSavedText').textContent=`Saved ${dateLabel(at.slice(0,10),at.slice(0,4)!==today.slice(0,4))}. No need to save it again.`;
+    $('qrHint').textContent=at ? 'In your bank app, choose Scan → gallery (or "upload QR") and pick this image.' : viaShare ? 'Tap Save to Photos, then choose "Save Image". Do it once; your bank app can pick it from Photos every time.' : 'Save it once. Your bank app can pick it from your gallery every time you pay.';
+    $('qrOpenPhotos').hidden=!(at && isIOS);
+    $('qrSave').hidden=!!at; $('qrSaveAgain').hidden=!at;
+    $('qrShare').hidden=!share || viaShare;
+  }
+  function saveQrCodes(next) {
+    try { localStorage.setItem(QR_KEY,JSON.stringify(next)); qrCodes=next; return true; }
+    catch (err) { return false; }
+  }
+  function renderQr() {
+    // Tiles show a coloured monogram instead of a shrunken poster: easier to tell apart at a glance.
+    const initials=label=>label.replace(/\(.*?\)/g,'').trim().split(/\s+/).filter(Boolean).slice(0,2).map(w=>[...w][0].toUpperCase()).join('')||'QR';
+    const tone=id=>PALETTE[[...id].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7)%(PALETTE.length-1)];
+    const tiles=qrCodes.map(q=>{const t=tone(q.id);return `<button class="pay-tile" data-qr-open="${esc(q.id)}" style="${categoryCSS(t)}" aria-label="Show QR code for ${esc(q.label)}"><span class="pay-avatar">${esc(initials(q.label))}</span><span class="pay-text"><strong>${esc(q.label)}</strong><small>${esc(q.note||'Scan to pay')}</small></span><span class="pay-glyph">${icon('qr')}</span></button>`;}).join('');
+    $('quickPay').innerHTML=tiles+`<button class="pay-tile pay-tile-add" data-action="addQr" aria-label="Add a payment QR code"><span class="pay-avatar">${icon('plus')}</span><span class="pay-text"><strong>${qrCodes.length?'Add a seller':'Add your first QR'}</strong><small>From your photos</small></span></button>`;
+    $('qrGrid').innerHTML=qrCodes.length ? qrCodes.map(q=>`<div class="qr-card"><button class="qr-card-main" data-qr-open="${esc(q.id)}" aria-label="Show QR code for ${esc(q.label)}"><span class="qr-thumb"><img src="${esc(q.image)}" alt=""></span><strong>${esc(q.label)}</strong>${q.note?`<small>${esc(q.note)}</small>`:''}${qrSavedAt(q)?`<span class="qr-saved-badge">${icon('check')}On this phone</span>`:''}</button><button class="icon-button qr-card-edit" data-qr-edit="${esc(q.id)}" aria-label="Edit ${esc(q.label)}">${icon('edit')}</button></div>`).join('')
+      : emptyState('No QR codes yet.','Add the DuitNow or Touch ’n Go QR codes you pay most often. They will be one tap away.');
+    $('qrSettingLabel').textContent=qrCodes.length ? `${qrCodes.length} saved · one tap away` : 'Your sellers’ DuitNow & TNG codes, one tap away';
+  }
+  function openPay() { renderQr(); hydrateIcons($('payDialog')); openDialog('payDialog'); }
+  async function openQr(id) {
+    const q=qrCodes.find(c=>c.id===id); if (!q) return;
+    qrViewing=q.id;
+    $('qrViewTitle').textContent=q.label; $('qrViewNote').textContent=q.note ? q.note.toUpperCase() : 'SCAN TO PAY';
+    $('qrViewImage').src=q.image; $('qrViewImage').alt=`Payment QR code for ${q.label}`;
+    updateQrView();
+    if ($('payDialog').open) await closeDialog('payDialog');
+    openDialog('qrViewDialog'); ($('qrSave').hidden ? $('qrViewDialog').querySelector('.close-dialog') : $('qrSave')).focus({preventScroll:true});
+  }
+  async function openQrForm(id=null) {
+    const q=id ? qrCodes.find(c=>c.id===id) : null; if (id && !q) return;
+    $('qrForm').reset(); $('qrId').value=q?.id||''; $('qrError').textContent=''; qrPendingImage=q?.image||null;
+    $('qrFormTitle').textContent=q ? 'Edit QR code' : 'Add a QR code';
+    $('qrLabel').value=q?.label||''; $('qrNote').value=q?.note||''; showQrPreview();
+    $('qrDelete').hidden=!q;
+    for (const d of ['payDialog','qrViewDialog']) if ($(d).open) await closeDialog(d);
+    openDialog('qrFormDialog');
+  }
+  function showQrPreview() {
+    $('qrPreview').hidden=!qrPendingImage; if (qrPendingImage) $('qrPreview').src=qrPendingImage;
+    $('qrPickText').textContent=qrPendingImage ? 'Choose a different image' : 'Choose from photos';
+  }
+  // Re-encode to a modest JPEG so a handful of codes fit comfortably in browser storage.
+  function readQrImage(file) {
+    return new Promise((resolve,reject)=>{
+      if (!file.type.startsWith('image/')) { reject(new Error('Choose an image file (a photo or screenshot of the QR code).')); return; }
+      const url=URL.createObjectURL(file); const img=new Image();
+      img.onload=()=>{
+        const scale=Math.min(1,1100/Math.max(img.naturalWidth,img.naturalHeight));
+        const canvas=document.createElement('canvas'); canvas.width=Math.round(img.naturalWidth*scale); canvas.height=Math.round(img.naturalHeight*scale);
+        const ctx=canvas.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0,canvas.width,canvas.height);
+        URL.revokeObjectURL(url); resolve(canvas.toDataURL('image/jpeg',0.9));
+      };
+      img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('This image could not be opened. Try a screenshot of the QR code instead.'));};
+      img.src=url;
+    });
+  }
+  $('qrPick').addEventListener('click',()=>$('qrFile').click());
+  $('qrFile').addEventListener('change',async event=>{
+    const file=event.target.files[0]; event.target.value=''; if (!file) return;
+    try { qrPendingImage=await readQrImage(file); $('qrError').textContent=''; showQrPreview(); }
+    catch (err) { $('qrError').textContent=err.message; }
+  });
+  $('qrForm').addEventListener('submit',event=>{
+    event.preventDefault(); if ($('qrFormDialog').dataset.saved==='true') return;
+    const label=$('qrLabel').value.trim(); const note=$('qrNote').value.trim(); const id=$('qrId').value;
+    if (!label) { $('qrError').textContent='Give this QR code a label.'; return; }
+    if (!qrPendingImage) { $('qrError').textContent='Choose the QR code image.'; return; }
+    const code={id:id||uid(),label,note,image:qrPendingImage};
+    const next=id ? qrCodes.map(c=>c.id===id?code:c) : [...qrCodes,code];
+    if (!saveQrCodes(next)) { $('qrError').textContent='This browser could not save the QR code. Storage may be full; try a smaller screenshot.'; return; }
+    renderQr(); finishSavedDialog('qrFormDialog',id?'QR code updated':'QR code added',`${label} is one tap away.`);
+  });
+  $('qrDelete').addEventListener('click',async()=>{
+    const id=$('qrId').value; const index=qrCodes.findIndex(c=>c.id===id); if (index<0) return;
+    const snapshot=qrCodes[index];
+    if (!await ask('Remove this QR code?',`Delete the QR code for ${snapshot.label}? This only removes it from KakiBudget.`,'Delete QR code',true)) return;
+    if (!saveQrCodes(qrCodes.filter(c=>c.id!==id))) { notify('Could not update browser storage.'); return; }
+    if (qrSaved[id]) { const {[id]:_,...rest}=qrSaved; qrSaved=rest; try { localStorage.setItem(QR_SAVED_KEY,JSON.stringify(qrSaved)); } catch (err) { /* convenience only */ } }
+    await closeDialog('qrFormDialog'); renderQr();
+    notify('QR code removed.',()=>{ if (!qrCodes.some(c=>c.id===snapshot.id)) { const next=[...qrCodes]; next.splice(Math.min(index,next.length),0,snapshot); if (saveQrCodes(next)) { renderQr(); notify('QR code restored.'); } } });
+  });
+  const qrFileName=q=>(q.label.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'qr-code')+'-qr.jpg';
+  function qrFile(q) {
+    const [meta,data]=q.image.split(','); const type=meta.slice(5,meta.indexOf(';'));
+    const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+    return new File([bytes],qrFileName(q).replace(/\.jpg$/,'.'+(type.split('/')[1]==='jpeg'?'jpg':type.split('/')[1])),{type});
+  }
+  function canShareFiles() { try { return !!navigator.canShare && navigator.canShare({files:[new File([''],'qr.jpg',{type:'image/jpeg'})]}); } catch (err) { return false; } }
+  async function saveQrToPhone() {
+    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
+    if (isIOS && canShareFiles()) {
+      try { await navigator.share({files:[qrFile(q)]}); markQrSaved(q); notify('Saved. Next time, pick it from Photos in your bank app.'); }
+      catch (err) { if (err.name!=='AbortError') notify('Could not open the share sheet. Press and hold the QR image, then choose Save to Photos.'); }
+      return;
+    }
+    const file=qrFile(q); const url=URL.createObjectURL(file); const a=document.createElement('a'); a.href=url; a.download=file.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),2000);
+    markQrSaved(q); notify('Saved to your gallery. Next time, just pick it from there in your bank app.');
+  }
+  $('qrSave').addEventListener('click',saveQrToPhone);
+  $('qrSaveAgain').addEventListener('click',saveQrToPhone);
+  // Web pages cannot open a specific photo. On iPhone, the Photos app's own link opens Photos itself.
+  $('qrOpenPhotos').addEventListener('click',()=>{ location.href='photos-redirect://'; });
+  $('qrShare').addEventListener('click',async()=>{
+    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
+    try { await navigator.share({files:[qrFile(q)],title:q.label}); } catch (err) { if (err.name!=='AbortError') notify('Sharing is not available here. Use Save to Photos instead.'); }
+  });
+  $('qrEdit').addEventListener('click',()=>openQrForm(qrViewing));
+  $('qrLog').addEventListener('click',async()=>{
+    const q=qrCodes.find(c=>c.id===qrViewing); if (!q) return;
+    await closeDialog('qrViewDialog'); openEntry();
+    $('fCategory').value='Food ordering'; $('fDesc').value=q.label; updateQuickCategories();
+  });
+  $('exportQr').addEventListener('click',()=>{
+    if (!qrCodes.length) { notify('There are no QR codes to send yet.'); return; }
+    download(`kakibudget-qr-codes-${stamp()}.json`,JSON.stringify({app:'kakibudget',kind:'qr-codes',version:1,qrCodes},null,2),'application/json');
+    notify('QR codes downloaded. Open this file with Import QR codes on the other phone.');
+  });
+  $('importQrButton').addEventListener('click',()=>$('importQr').click());
+  // Adds codes from a QR file or a full backup. Existing codes with the same id are updated, never removed.
+  function mergeQrCodes(incoming) {
+    const byId=new Map(qrCodes.map(c=>[c.id,c])); let added=0;
+    incoming.forEach(c=>{ if (!byId.has(c.id)) added++; byId.set(c.id,c); });
+    return saveQrCodes([...byId.values()]) ? {added,updated:incoming.length-added} : null;
+  }
+  $('importQr').addEventListener('change',async event=>{
+    const file=event.target.files[0]; event.target.value=''; if (!file) return;
+    try {
+      if (file.size>20*1024*1024) throw new Error('This file is larger than 20 MB.');
+      const incoming=cleanQrCodes(JSON.parse(await file.text()));
+      if (!incoming.length) throw new Error('No QR codes were found in this file.');
+      const result=mergeQrCodes(incoming); if (!result) throw new Error('Browser storage is full or blocked.');
+      renderQr(); hydrateIcons(); notify(`${result.added} QR code${result.added===1?'':'s'} added${result.updated?`, ${result.updated} updated`:''}.`);
+    } catch (err) { notify('Could not import QR codes: '+err.message,null,true); }
+  });
+
   // Backups remain compatible with the original entries/funds data model.
   function download(name,text,type) {
     const url=URL.createObjectURL(new Blob([text],{type})); const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
@@ -829,7 +997,7 @@
   const stamp=()=>`${new Date().getFullYear()}-${pad(new Date().getMonth()+1)}-${pad(new Date().getDate())}`;
   $('exportJson').addEventListener('click',()=>{
     const {defaultBudget,budgets}=getPrefs();
-    download(`kakibudget-${isDemo?'sample-':''}backup-${stamp()}.json`,JSON.stringify({app:'kakibudget',version:2,exported:new Date().toISOString(),sample:isDemo,...getData(),preferences:{defaultBudget,budgets}},null,2),'application/json');
+    download(`kakibudget-${isDemo?'sample-':''}backup-${stamp()}.json`,JSON.stringify({app:'kakibudget',version:2,exported:new Date().toISOString(),sample:isDemo,...getData(),preferences:{defaultBudget,budgets},qrCodes},null,2),'application/json');
     notify(isDemo?'Sample backup downloaded. Real data is unchanged.':'Your backup is on its way to Downloads.');
   });
   $('exportCsv').addEventListener('click',()=>{
@@ -854,6 +1022,7 @@
       realData=incoming;isDemo=false;
       try{localStorage.setItem(PREFS_KEY,JSON.stringify(nextPrefs));prefs=nextPrefs;}catch(err){notify('Data imported, but budget settings could not be saved.',null,true);}
       if(sync)queueOperation({action:'replace',entries:realData.entries,funds:realData.funds});
+      const backupQr=cleanQrCodes(raw.qrCodes);if(backupQr.length&&!mergeQrCodes(backupQr))notify('Data imported, but QR codes could not be saved.',null,true);
       selected=currentMonth;activityScope='all';$('search').value='';$('categoryFilter').value='';activityLimit=40;navigate('activity');render();notify('Your story, right where it belongs. Backup imported.');
     } catch(err) {notify('Could not import: '+err.message,null,true);}
   });
@@ -975,11 +1144,13 @@
     const button=event.target.closest('button');if(!button)return;
     if(button.dataset.action){
       const action=button.dataset.action;
-      if(action==='add')openEntry();else if(action==='budget')openBudget();else if(action==='fund')openFund();else if(action==='sync')openSync();
+      if(action==='add')openEntry();else if(action==='budget')openBudget();else if(action==='fund')openFund();else if(action==='sync')openSync();else if(action==='pay')openPay();else if(action==='addQr')openQrForm();
       else if(action==='clearFilters'){$('search').value='';$('categoryFilter').value='';renderActivity();}
     }
     else if(button.dataset.edit)openEntry(button.dataset.edit);
     else if(button.dataset.deleteFund)deleteFund(button.dataset.deleteFund);
+    else if(button.dataset.qrOpen)openQr(button.dataset.qrOpen);
+    else if(button.dataset.qrEdit)openQrForm(button.dataset.qrEdit);
     else if(button.dataset.category){$('fCategory').value=button.dataset.category;updateQuickCategories();}
     else if(button.dataset.entryType)setEntryType(button.dataset.entryType);
     else if(button.dataset.chart){chartMode=button.dataset.chart;chartSelected=null;renderChart(monthEntries());}
@@ -1020,7 +1191,8 @@
   });
   $('toastClose').addEventListener('click',()=>{$('toast').hidden=true;undoAction=null;clearTimeout(toastTimer);});
   $('toastUndo').addEventListener('click',()=>{const action=undoAction;undoAction=null;$('toast').hidden=true;clearTimeout(toastTimer);action?.();});
-  window.addEventListener('hashchange',()=>{setView(location.hash.slice(1));if(focusSearchOnRoute){focusSearchOnRoute=false;$('search').focus();}});
+  // #pay is a shortcut link (e.g. a home-screen bookmark): it opens the QR codes over the Overview.
+  window.addEventListener('hashchange',()=>{if(location.hash==='#pay'){history.replaceState(null,'','#home');setView('home');openPay();return;}setView(location.hash.slice(1));if(focusSearchOnRoute){focusSearchOnRoute=false;$('search').focus();}});
   window.addEventListener('online',flush);window.addEventListener('offline',()=>{if(sync)setSync(queue.length?`${queue.length} changes waiting`:'Offline \u00b7 saved locally','warn');});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')flush();});
   window.addEventListener('storage',event=>{
@@ -1028,14 +1200,17 @@
     if(event.key===PREFS_KEY&&event.newValue){try{prefs=cleanPrefs(JSON.parse(event.newValue));motion.syncPreference();render();}catch(err){notify('Another tab saved settings that could not be read.');}}
     if(event.key===SYNC_KEY){sync=readStorage(SYNC_KEY,null);queue=readStorage(QUEUE_KEY,[]);setSync(sync?'Connection ready':'Saved on this device',sync?'idle':'local');}
     if(event.key===QUEUE_KEY){queue=readStorage(QUEUE_KEY,[]);}
+    if(event.key===QR_KEY){qrCodes=cleanQrCodes(readStorage(QR_KEY,[]));renderQr();hydrateIcons();}
   });
   document.addEventListener('keydown',event=>{
     if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.altKey||document.querySelector('dialog[open]')||/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName))return;
     if(event.key==='n'||event.key==='N'){event.preventDefault();openEntry();}
+    if(event.key==='p'||event.key==='P'){event.preventDefault();openPay();}
     if(event.key==='/'){event.preventDefault();if(view!=='activity'){focusSearchOnRoute=true;navigate('activity');}else $('search').focus();}
   });
 
   render();
+  if(location.hash==='#pay'){history.replaceState(null,'','#home');openPay();}
   if(storageIssue)notify(storageIssue,null,true);
   if(sync&&!isDemo)flush();
 })();
