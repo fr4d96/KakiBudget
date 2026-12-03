@@ -4,8 +4,9 @@
      from the colour picked in Settings; the defaults are Indigo. Forest is h 169.9, c 1. */
   --accent-h:272.7;
   --accent-c:1.6;
-  --paper:oklch(96.8% calc(0.0079 * var(--accent-c)) calc(var(--accent-h) - 63.3));
-  --surface:#fff;
+  /* Warm paper: the ground and the cards stay this colour whatever the accent. */
+  --paper:#efe8db;
+  --surface:#fbf8f1;
   --ink:oklch(34.0% calc(0.0358 * var(--accent-c)) calc(var(--accent-h) - 5.9));
   --muted:oklch(58.8% calc(0.0203 * var(--accent-c)) calc(var(--accent-h) - 27.1));
   --subtle:oklch(50.1% calc(0.0274 * var(--accent-c)) calc(var(--accent-h) - 20.9));
@@ -337,7 +338,7 @@ main {
   border:1px solid oklch(91.9% calc(0.0153 * var(--accent-c)) calc(var(--accent-h) - 46.8));
   border-radius:11px;
   height:37px;
-  background:oklch(99.5% calc(0.0066 * var(--accent-c)) calc(var(--accent-h) - 54.2));
+  background:var(--surface);
   padding:0 3px
 }
 .month-control>.icon-button {
@@ -620,7 +621,7 @@ main {
   border:1px solid var(--line);
   border-radius:17px;
   padding:14px 13px;
-  background:oklch(99.2% calc(0.0054 * var(--accent-c)) calc(var(--accent-h) - 52.0));
+  background:var(--surface);
   box-shadow:var(--shadow)
 }
 .stat-top {
@@ -1124,7 +1125,7 @@ main {
   display:flex;
   align-items:stretch;
   justify-content:space-around;
-  background:oklch(99.7% calc(0.0041 * var(--accent-c)) calc(var(--accent-h) - 78.4) / 0.969);
+  background:color-mix(in oklab,var(--surface) 96%,transparent);
   border-top:1px solid oklch(92.7% calc(0.0178 * var(--accent-c)) calc(var(--accent-h) - 49.2));
   z-index:30;
   backdrop-filter:blur(18px);
@@ -1270,7 +1271,7 @@ main {
   gap:10px;
   flex:1;
   min-width:0;
-  background:#fff;
+  background:var(--surface);
   border:1px solid oklch(92.5% calc(0.0166 * var(--accent-c)) calc(var(--accent-h) - 48.1));
   border-radius:12px;
   padding:0 13px;
@@ -1854,7 +1855,7 @@ body.modal-open {
   border:1px solid oklch(91.9% calc(0.0214 * var(--accent-c)) calc(var(--accent-h) - 42.5));
   border-bottom:0;
   border-radius:27px 27px 0 0;
-  background:oklch(99.7% calc(0.0054 * var(--accent-c)) calc(var(--accent-h) - 74.8));
+  background:var(--surface);
   color:var(--ink);
   padding:0 23px calc(22px + env(safe-area-inset-bottom));
   box-shadow:0 -12px 80px oklch(30.4% calc(0.0451 * var(--accent-c)) calc(var(--accent-h) - 5.1) / 0.125);
@@ -2001,7 +2002,7 @@ body.modal-open {
   min-height:45px;
   border:1px solid oklch(92.3% calc(0.0194 * var(--accent-c)) calc(var(--accent-h) - 47.0));
   border-radius:10px;
-  background:oklch(99.7% calc(0.0054 * var(--accent-c)) calc(var(--accent-h) - 74.8));
+  background:var(--surface);
   width:100%;
   font-size:16px;
   line-height:1.4;
@@ -2704,7 +2705,7 @@ body.modal-open {
     inset:0 auto 0 0;
     width:218px;
     padding:31px 22px 18px;
-    background:oklch(98.9% calc(0.0067 * var(--accent-c)) calc(var(--accent-h) - 54.2));
+    background:var(--surface);
     border-right:1px solid var(--line);
     z-index:40
   }
