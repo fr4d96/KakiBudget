@@ -9,7 +9,7 @@
   // Release version. Must match index.html (meta tag and the ?v= on app.js / style.css); tests check this.
   // The host caches app.js for hours but the page for minutes, so a phone can pair a new page with old code.
   // Versioned URLs stop that; if it still happens (an old page loading new code), refresh the page once.
-  const APP_VERSION = '2026.11.30-3';
+  const APP_VERSION = '2026.12.03-1';
   if (document.querySelector('meta[name="kakibudget-version"]')?.content !== APP_VERSION) {
     let tried = false;
     try { tried = sessionStorage.getItem('kakibudget.versionReload') === APP_VERSION; sessionStorage.setItem('kakibudget.versionReload', APP_VERSION); } catch (err) { tried = true; }
@@ -59,6 +59,7 @@
 
   // Small, inline SVG icons. No font, icon library, tracking or third-party requests.
   const PATHS = {
+    palette:'<path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/><circle cx="17" cy="11" r="1"/>',
     brand:'<path fill="currentColor" stroke="none" d="M11 2v9H2a9 9 0 0 1 9-9Zm2 0a9 9 0 0 1 9 9h-9v-9Zm9 11a9 9 0 0 1-9 9v-9h9Zm-11 9a9 9 0 0 1-9-9h9v9Z"/>',
     home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z"/>',
     house:'<path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/>',
@@ -169,12 +170,43 @@
     return {entries,funds,skipped};
   }
   function cleanData(raw) { const {entries,funds}=normalise(raw); return {entries,funds}; }
+  // Accent colours. style.css writes every brand tint as oklch(L C H) with H offset from
+  // --accent-h and C scaled by --accent-c, so one hue and one chroma ratio repaint the app.
+  // The ratio is measured against the original forest green (#1b4437), so Forest
+  // reproduces the old look exactly. Lightness never moves, which keeps contrast intact.
+  const ACCENTS = [
+    {name:'Indigo',hex:'#2f3a78'},{name:'Ocean',hex:'#17506f'},{name:'Teal',hex:'#145457'},
+    {name:'Plum',hex:'#5b2f63'},{name:'Rose',hex:'#7d2e4b'},{name:'Terracotta',hex:'#7f3b24'},
+    {name:'Forest',hex:'#1b4437'},{name:'Graphite',hex:'#34363c'}
+  ];
+  const DEFAULT_ACCENT = ACCENTS[0].hex;
+  function accentOf(hex) {
+    const m=/^#([0-9a-f]{6})$/i.exec(String(hex||'')); if (!m) return null;
+    const lin=c=>c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4;
+    const n=parseInt(m[1],16), [r,g,b]=[n>>16&255,n>>8&255,n&255].map(v=>lin(v/255));
+    const l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b), mm=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b), s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+    const A=1.9779984951*l-2.4285922050*mm+.4505937099*s, B=.0259040371*l+.7827717662*mm-.8086757660*s;
+    const h=(Math.atan2(B,A)*180/Math.PI+360)%360, c=Math.hypot(A,B);
+    return {hex:'#'+m[1].toLowerCase(), h:Math.round(h*10)/10, c:Math.round(Math.min(1.6,Math.max(.15,c/.0518))*100)/100};
+  }
+  function applyAccent() {
+    const a=prefs.accent||accentOf(DEFAULT_ACCENT), root=document.documentElement.style;
+    root.setProperty('--accent-h',a.h); root.setProperty('--accent-c',a.c);
+    const meta=document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content=getComputedStyle(document.body).backgroundColor;
+  }
+  function setAccent(hex) {
+    const a=accentOf(hex); if (!a) return;
+    prefs.accent=a; applyAccent(); renderSettings();
+    try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){notify('Colour changed for this visit. Browser settings could not be saved.');}
+  }
   function cleanPrefs(raw) {
     // Keep fields this version does not know about, so newer settings are never dropped.
     const out={...(raw && typeof raw==='object' && !Array.isArray(raw) ? raw : {}),started:raw?.started===true,defaultBudget:null,budgets:{},hideAmounts:raw?.hideAmounts===true,reduceMotion:raw?.reduceMotion===true};
     const good=n => typeof n==='number' && Number.isFinite(n) && n>0 && n<=999999999.99;
     if (good(raw?.defaultBudget)) out.defaultBudget=round(raw.defaultBudget);
     if (raw?.budgets && typeof raw.budgets==='object') Object.entries(raw.budgets).forEach(([key,value]) => { if (key.length===7 && validDate(key) && (good(value)||value===null)) out.budgets[key]=value===null ? null : round(value); });
+    if (out.accent!==undefined) { const a=accentOf(out.accent?.hex); if (a) out.accent=a; else delete out.accent; }
     return out;
   }
   const rawStored=readStorage(STORAGE_KEY,null);
@@ -442,10 +474,11 @@
     function highlightRecord() {
       if (!recentRecord || performance.now() > recentRecord.until) return;
       const root = document.querySelector('.view:not([hidden])');
+      const flash=getComputedStyle(document.documentElement).getPropertyValue('--mint').trim()||'#e9efdf';
       $$('[data-edit]', root).filter(el => el.dataset.edit === recentRecord.id).forEach(el => {
         if (recentRecord.seen.has(el)) return;
         recentRecord.seen.add(el);
-        play(el, [{backgroundColor: '#e5efd8'}, {backgroundColor: '#e5efd8', offset: .32}, {backgroundColor: 'transparent'}], {duration: 1900}, 'record-highlight');
+        play(el, [{backgroundColor: flash}, {backgroundColor: flash, offset: .32}, {backgroundColor: 'transparent'}], {duration: 1900}, 'record-highlight');
         play(el.querySelector('.transaction-icon'), [{scale: '.85'}, {scale: '1.12', offset: .5}, {scale: '1'}], {duration: 400}, 'record-icon');
       });
     }
@@ -606,7 +639,7 @@
   function navigate(next) { if (location.hash==='#'+next) setView(next); else location.hash=next; }
   function goMonth(key) { if (key?.length===7 && validDate(key)) { selected=key; chartSelected=null; activityLimit=40; render(); } }
   function render() {
-    renderHeader(); renderHome(); renderActivity(); renderPlan(); renderInsights(); renderSettings(); renderQr(); hydrateIcons(); motion.refresh();
+    applyAccent(); renderHeader(); renderHome(); renderActivity(); renderPlan(); renderInsights(); renderSettings(); renderQr(); hydrateIcons(); motion.refresh();
   }
   function renderHeader() {
     const titles={
@@ -669,7 +702,7 @@
     const daysData=Array.from({length:7},(_,i)=>sum(list.filter(e=>e.date.length===10 && Number(e.date.slice(8,10))===Math.max(1,days-6+i))));
     const max=Math.max(...daysData,1);
     const points=daysData.map((n,i)=>`${i*11},${25-20*Math.max(0,n)/max}`).join(' ');
-    $('dailySparkline').innerHTML=`<svg viewBox="0 0 67 30" fill="none"><polyline points="${points}" stroke="#90aa72" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    $('dailySparkline').innerHTML=`<svg viewBox="0 0 67 30" fill="none"><polyline points="${points}" style="stroke:var(--sage)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
     $('countSparkline').innerHTML=daysData.map(n=>`<i style="height:${Math.max(8,Math.min(100,n/max*100))}%"></i>`).join('');
     renderChart(list);
     $('categoryBreakdown').innerHTML=categoriesHTML(list,4,false);
@@ -732,7 +765,7 @@
     const list=monthEntries(); const total=sum(list); const budget=getBudget();
     if (budget) {
       const pct=Math.max(0,total/budget*100); const left=budget-total;
-      $('planSummary').innerHTML=`<p class="plan-kicker">${esc(monthName(selected,true))} \u00b7 YOUR PLAN</p><h2>${left>=0?'Room to breathe.':'Time for a little reset.'}</h2><div class="budget-ring" style="--progress:${Math.min(100,pct)}%;--ring-color:${pct>100?'#b77b57':'#31553c'}" role="img" aria-label="${Math.round(pct)} percent of budget used"><div><strong>${Math.round(pct)}<span style="font-size:18px">%</span></strong><small>of your plan used</small></div></div><p class="remaining-message"><strong class="sensitive">${esc(rm(Math.abs(left)))}</strong> ${left>=0?'left for this month.':'above your monthly plan.'}</p><div class="budget-details"><div><span>Spent so far</span><strong class="sensitive">${esc(rm(total))}</strong></div><div><span>Your monthly limit</span><strong class="sensitive">${esc(rm(budget))}</strong></div></div><button class="button secondary full" data-action="budget">${icon('edit')}Adjust my plan</button>`;
+      $('planSummary').innerHTML=`<p class="plan-kicker">${esc(monthName(selected,true))} \u00b7 YOUR PLAN</p><h2>${left>=0?'Room to breathe.':'Time for a little reset.'}</h2><div class="budget-ring" style="--progress:${Math.min(100,pct)}%;--ring-color:${pct>100?'#b77b57':'var(--forest)'}" role="img" aria-label="${Math.round(pct)} percent of budget used"><div><strong>${Math.round(pct)}<span style="font-size:18px">%</span></strong><small>of your plan used</small></div></div><p class="remaining-message"><strong class="sensitive">${esc(rm(Math.abs(left)))}</strong> ${left>=0?'left for this month.':'above your monthly plan.'}</p><div class="budget-details"><div><span>Spent so far</span><strong class="sensitive">${esc(rm(total))}</strong></div><div><span>Your monthly limit</span><strong class="sensitive">${esc(rm(budget))}</strong></div></div><button class="button secondary full" data-action="budget">${icon('edit')}Adjust my plan</button>`;
     } else $('planSummary').innerHTML=`<p class="plan-kicker">${esc(monthName(selected,true))}</p><h2>A little intention.</h2>${emptyState('More room for what matters.','Set a monthly spending limit. See where you stand without sweating every little thing.','<button class="button primary" data-action="budget">'+icon('plus')+'Make a monthly plan</button>')}`;
     $('planCategories').innerHTML=categoriesHTML(list,Infinity,true);
     motion.amount('fundTotal',sum(getData().funds));
@@ -751,6 +784,9 @@
     $('allCategories').innerHTML=categoriesHTML(entries,Infinity,true);
   }
   function renderSettings() {
+    const current=(prefs.accent||accentOf(DEFAULT_ACCENT)).hex, preset=ACCENTS.find(a=>a.hex===current);
+    $('accentLabel').textContent=preset?`${preset.name}${preset.hex===DEFAULT_ACCENT?' (default)':''}`:'Your own colour';
+    $('accentSwatches').innerHTML=ACCENTS.map(a=>`<button type="button" class="accent-swatch" role="radio" aria-checked="${a.hex===current}" aria-label="${a.name}" title="${a.name}" data-accent="${a.hex}" style="--swatch:${a.hex}"></button>`).join('')+`<label class="accent-swatch custom" title="Pick your own colour" style="--swatch:${preset?'transparent':current}" aria-checked="${!preset}"><input type="color" id="accentCustom" value="${current}" aria-label="Pick your own accent colour"></label>`;
     $('motionToggle').setAttribute('aria-pressed',String(motion.enabled()));
     $('motionToggle').disabled=motion.systemReduced();
     $('motionSettingLabel').textContent=motion.systemReduced()?'Off to respect your device\'s reduced-motion setting.':prefs.reduceMotion?'Off. Everything still works at your pace.':'On. Gentle taps, transitions and save moments.';
@@ -1169,6 +1205,9 @@
   $('search').addEventListener('input',()=>{activityLimit=40;renderActivity();});$('categoryFilter').addEventListener('change',()=>{activityLimit=40;renderActivity();});$('sortOrder').addEventListener('change',()=>{activityLimit=40;renderActivity();});
   $('showMore').addEventListener('click',()=>{activityLimit+=40;renderActivity();});
   $('privacyToggle').addEventListener('click',()=>{prefs.hideAmounts=!prefs.hideAmounts;motion.stopNumbers();try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){/* Screen-only preference still works. */}renderHeader();renderChart(monthEntries());});
+  $('accentSwatches').addEventListener('click',event=>{const b=event.target.closest('[data-accent]');if(b)setAccent(b.dataset.accent);});
+  $('accentSwatches').addEventListener('change',event=>{if(event.target.id==='accentCustom')setAccent(event.target.value);});
+  $('accentSwatches').addEventListener('input',event=>{if(event.target.id!=='accentCustom')return;const a=accentOf(event.target.value);if(a){const r=document.documentElement.style;r.setProperty('--accent-h',a.h);r.setProperty('--accent-c',a.c);}});
   $('motionToggle').addEventListener('click',()=>{
     prefs.reduceMotion=!prefs.reduceMotion;
     try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){notify('Motion setting changed for this visit. Browser settings could not be saved.');}
