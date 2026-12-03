@@ -9,7 +9,7 @@
   // Release version. Must match index.html (meta tag and the ?v= on app.js / style.css); tests check this.
   // The host caches app.js for hours but the page for minutes, so a phone can pair a new page with old code.
   // Versioned URLs stop that; if it still happens (an old page loading new code), refresh the page once.
-  const APP_VERSION = '2026.12.03-2';
+  const APP_VERSION = '2026.12.03-3';
   if (document.querySelector('meta[name="kakibudget-version"]')?.content !== APP_VERSION) {
     let tried = false;
     try { tried = sessionStorage.getItem('kakibudget.versionReload') === APP_VERSION; sessionStorage.setItem('kakibudget.versionReload', APP_VERSION); } catch (err) { tried = true; }
@@ -59,6 +59,7 @@
 
   // Small, inline SVG icons. No font, icon library, tracking or third-party requests.
   const PATHS = {
+    bell:'<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/><path d="M10.3 20a1.9 1.9 0 0 0 3.4 0"/>',
     palette:'<path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/><circle cx="17" cy="11" r="1"/>',
     brand:'<path fill="currentColor" stroke="none" d="M11 2v9H2a9 9 0 0 1 9-9Zm2 0a9 9 0 0 1 9 9h-9v-9Zm9 11a9 9 0 0 1-9 9v-9h9Zm-11 9a9 9 0 0 1-9-9h9v9Z"/>',
     home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z"/>',
@@ -783,6 +784,31 @@
     $('yearRows').innerHTML=years.length ? years.map(g=>{const ms=new Set(g.items.map(monthOf).filter(Boolean)).size;return `<tr><td>${esc(g.key)}</td><td>${ms}</td><td class="sensitive">${ms?esc(rm(sum(g.items.filter(monthOf))/ms)):'\u2014'}</td><td class="sensitive">${esc(rm(g.total))}</td></tr>`;}).join('') : '<tr><td colspan="4">Your bigger picture starts with your first expense.</td></tr>';
     $('allCategories').innerHTML=categoriesHTML(entries,Infinity,true);
   }
+  // Notification test (Settings). Proves the whole on-device path: support, permission,
+  // service worker, and a notification on screen. Real server push needs a sender, which
+  // this static site does not have yet; sw.js already handles 'push' for when it does.
+  async function testNotification() {
+    const say=text=>{$('notifySettingLabel').textContent=text;};
+    const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+    const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    if (!('serviceWorker' in navigator) || !('Notification' in window)) {
+      say(ios&&!standalone?'On iPhone, add KakiBudget to your Home Screen, then open it from there and try again.':'This browser cannot show notifications.');
+      return;
+    }
+    if (Notification.permission==='denied') { say('Notifications are blocked for KakiBudget. Allow them in your phone or browser settings.'); return; }
+    // Ask first, straight from the tap: iOS only shows the prompt inside a user gesture.
+    const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
+    if (permission!=='granted') { say('Permission was not given. Tap again to try.'); return; }
+    try {
+      await navigator.serviceWorker.register('sw.js');
+      const reg=await navigator.serviceWorker.ready;
+      await reg.showNotification('KakiBudget',{body:'Notifications work on this device. A little nudge, right on time.',icon:'icons/icon-192.png',badge:'icons/icon-192.png',tag:'kakibudget-test'});
+      const at=new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+      say(`Sent at ${at}. No banner? Check your notification list. ${'PushManager' in window?'Push is supported here too.':'Push is not supported in this browser.'}`);
+    } catch (err) {
+      say(`Could not show a notification: ${err&&err.message?err.message:err}`);
+    }
+  }
   function renderSettings() {
     const current=(prefs.accent||accentOf(DEFAULT_ACCENT)).hex, preset=ACCENTS.find(a=>a.hex===current);
     $('accentLabel').textContent=preset?`${preset.name}${preset.hex===DEFAULT_ACCENT?' (default)':''}`:'Your own colour';
@@ -1208,6 +1234,7 @@
   $('accentSwatches').addEventListener('click',event=>{const b=event.target.closest('[data-accent]');if(b)setAccent(b.dataset.accent);});
   $('accentSwatches').addEventListener('change',event=>{if(event.target.id==='accentCustom')setAccent(event.target.value);});
   $('accentSwatches').addEventListener('input',event=>{if(event.target.id!=='accentCustom')return;const a=accentOf(event.target.value);if(a){const r=document.documentElement.style;r.setProperty('--accent-h',a.h);r.setProperty('--accent-c',a.c);}});
+  $('testNotify').addEventListener('click',()=>{testNotification();});
   $('motionToggle').addEventListener('click',()=>{
     prefs.reduceMotion=!prefs.reduceMotion;
     try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(err){notify('Motion setting changed for this visit. Browser settings could not be saved.');}
